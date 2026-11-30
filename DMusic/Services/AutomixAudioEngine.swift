@@ -1621,7 +1621,6 @@ final class AutomixAudioEngine {
         primeOnlyIncoming: Bool
     ) {
         let bars = max(plan.mix.bars ?? 8, 2)
-        let oneBarFrac = min(max(1.0 / Float(bars), 0.10), 0.45)
 
         // 1. FILTROS PASSA-ALTA / PASSA-BAIXA (resolvido antes para coordenar volume da saída)
         let filterStyle = AutomixFilterStyle(rawValue: plan.mix.filterStyle ?? "") ?? .hpInHpOut
@@ -1629,14 +1628,11 @@ final class AutomixAudioEngine {
 
         // 2. CURVA DE VOLUME
         let volStyle = AutomixVolumeCurve(rawValue: plan.mix.volumeCurve ?? "") ?? .overlap
-        let (volA, volB) = computeVolumes(progress: p, curve: volStyle, oneBarFrac: oneBarFrac)
+        let (volA, volB) = TransitionShapes.volumes(progress: p, curve: volStyle, bars: bars)
         if !primeOnlyIncoming {
-            // Compensação de potência: com A e B em 100% a soma sobe ~3 dB; reduz os dois decks juntos
-            // para manter a potência constante (máx. -3 dB). Em p = 0 e p = 1 o fator volta a 1.0 (sem degrau).
-            let sumPower = volA * volA + volB * volB
-            let overlapTrim: Float = sumPower > 1.0 ? 1.0 / sqrt(sumPower) : 1.0
-            outgoing.playerNode.volume = volA * overlapTrim
-            incoming.playerNode.volume = volB * overlapTrim
+            // As faixas se somam em volume cheio (sem abaixar a A quando a B entra); o limiter do master protege o pico
+            outgoing.playerNode.volume = volA
+            incoming.playerNode.volume = volB
         }
 
         // 3. ESTILO DE EQ (Troca de Graves após a Faixa B atingir intensidade plena; evita cortar médios/agudos junto com filtro!)
@@ -1652,67 +1648,6 @@ final class AutomixAudioEngine {
 
         // 4. APLICA FILTROS PASSA-ALTA / PASSA-BAIXA + SAÍDA DE RUÍDO FINAL (WASH-OUT)
         applyFilters(progress: p, style: filterStyle, useReverbTail: useReverbTail, outgoing: outgoing, incoming: incoming, primeOnlyIncoming: primeOnlyIncoming)
-    }
-
-    private func computeVolumes(progress p: Float, curve: AutomixVolumeCurve, oneBarFrac: Float) -> (Float, Float) {
-        switch curve {
-        case .auto, .overlap:
-            // SOBREPOR (3 Fases DJ com saída progressiva e musical — NUNCA corte seco no fim!):
-            // Fase 1 (0.00..0.22): Faixa B sobe até 100% de potência.
-            // Fase 2 (0.22..0.74): AMBAS tocam juntas em 100% de potência (convivência plena das duas faixas).
-            // Fase 3 (0.74..1.00): Faixa A desliza suavemente em curva cosseno de 100% até 0% junto com o filtro de saída!
-            let vB = p < 0.22 ? sin((p / 0.22) * (.pi / 2.0)) : 1.0
-            let vA: Float = p < OutgoingHold.volumeStart
-                ? 1.0
-                : cos(((p - OutgoingHold.volumeStart) / (1.0 - OutgoingHold.volumeStart)) * (.pi / 2.0))
-            return (vA, vB)
-
-        case .smoothCrossfade:
-            let vB = p < 0.32 ? sin((p / 0.32) * (.pi / 2.0)) : 1.0
-            let vA: Float = p < 0.60 ? 1.0 : cos(((p - 0.60) / 0.40) * (.pi / 2.0))
-            return (vA, vB)
-
-        case .fadeInFadeOut:
-            let vB = min(p / 0.28, 1.0)
-            let vA: Float = p < 0.64 ? 1.0 : max(0.0, 1.0 - ((p - 0.64) / 0.36))
-            return (vA, vB)
-
-        case .cutInFadeOut:
-            // B entra direta a 100% no Beat 1; A segue firme junto e sai em fade suave no terço final (0.66..1.00)
-            let r = min(p / 0.025, 1.0)
-            let vA: Float = p < 0.66 ? 1.0 : cos(((p - 0.66) / 0.34) * (.pi / 2.0))
-            return (vA, r)
-
-        case .fadeInCutOut:
-            // Mesmo no modo "Corte na saída", faz um decaimento musical rápido no último compasso (0.82..1.00)
-            // em vez de guilhotinar em 0.97..1.00 para nunca parecer erro ou corte seco abrupto!
-            let vB = min(p / 0.25, 1.0)
-            let vA: Float = p < 0.82 ? 1.0 : cos(((p - 0.82) / 0.18) * (.pi / 2.0))
-            return (vA, vB)
-
-        case .centerCut:
-            let vB = p < 0.30 ? min(p / 0.25, 1.0) : 1.0
-            let vA: Float = p < 0.50 ? 1.0 : cos(((min(p, 0.68) - 0.50) / 0.18) * (.pi / 2.0)) * (p >= 0.68 ? 0.0 : 1.0)
-            return (vA, vB)
-
-        case .crossfadeQuickOut:
-            let vB = min(p / 0.25, 1.0)
-            let vA: Float = p < 0.65 ? 1.0 : cos(((p - 0.65) / 0.35) * (.pi / 2.0))
-            return (vA, vB)
-
-        case .fadeIn1BarCutOut:
-            let vB = min(p / oneBarFrac, 1.0)
-            let tailFrac = max(0.16, oneBarFrac * 0.85)
-            let startOut = 1.0 - tailFrac
-            let vA: Float = p < startOut ? 1.0 : cos(((p - startOut) / tailFrac) * (.pi / 2.0))
-            return (vA, vB)
-
-        case .overlap1BarCutOut:
-            let startB = max(0.0, 1.0 - oneBarFrac)
-            let vB: Float = p < startB ? 0.0 : min((p - startB) / 0.025, 1.0)
-            let vA: Float = p < 0.84 ? 1.0 : cos(((p - 0.84) / 0.16) * (.pi / 2.0))
-            return (vA, vB)
-        }
     }
 
     private func applyEQ(
@@ -1760,6 +1695,10 @@ final class AutomixAudioEngine {
 
         case .quickBassCut:
             applyBassWindow(center: OutgoingHold.bassSwapCenter, width: 0.03)
+
+        case .instantBassSwap:
+            // Grave de B já entra no lugar do de A nos primeiros ~2% do mix (≈ 1/8 de compasso)
+            applyBassWindow(center: 0.012, width: 0.024)
 
         case .longBassCut:
             applyBassWindow(center: 0.55, width: 0.40)

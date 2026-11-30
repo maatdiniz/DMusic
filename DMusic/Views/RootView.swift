@@ -15,7 +15,10 @@ struct RootView: View {
     @State private var showSplash = true
 
     var body: some View {
+        let theme = cacheSettings.appearance.theme
         ZStack {
+            theme.background.ignoresSafeArea()
+
             Group {
                 if auth.isLoggedIn { MainTabView() } else { LoginView() }
             }
@@ -26,6 +29,7 @@ struct RootView: View {
                     .zIndex(100)
             }
         }
+        .environment(\.appTheme, theme)
         .preferredColorScheme(.dark)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {

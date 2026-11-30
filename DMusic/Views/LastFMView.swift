@@ -3,6 +3,7 @@ import SwiftUI
 struct LastFMView: View {
     @Environment(ScrobbleManager.self) private var scrobbler
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.appTheme) private var theme
     @State private var apiKey = ""
     @State private var secret = ""
     @State private var username = ""
@@ -19,6 +20,7 @@ struct LastFMView: View {
                     Toggle("Enviar scrobbles ao Last.fm", isOn: $scrobbler.lastfmEnabled)
                     Button("Desconectar", role: .destructive) { scrobbler.disconnectLastFM() }
                 }
+                .themedListRow(theme)
             } else {
                 Section {
                     TextField("API Key", text: $apiKey)
@@ -33,7 +35,8 @@ struct LastFMView: View {
                         Text("A senha é usada só para obter a sessão e não é armazenada.")
                     }
                 }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                .themedListRow(theme)
+                if let error { Section { Text(error).foregroundStyle(.red) }.themedListRow(theme) }
                 Section {
                     Button {
                         Task { await connect() }
@@ -42,6 +45,7 @@ struct LastFMView: View {
                     }
                     .disabled(loading || apiKey.isEmpty || secret.isEmpty || username.isEmpty || password.isEmpty)
                 }
+                .themedListRow(theme)
             }
 
             Section {
@@ -51,6 +55,7 @@ struct LastFMView: View {
                 Toggle("Limpar resíduos de arquivo (01 -, .flac...)", isOn: $scrobbler.cleanFileArtifacts)
             } header: { Text("Tratamento de Tags") }
               footer: { Text("Usa o array estruturado de artistas do OpenSubsonic/Navidrome, envia Album Artist e número da faixa separados, normaliza acentos em UTF-8 (NFC) e evita que participações criem artistas duplicados no Last.fm.") }
+            .themedListRow(theme)
 
             if let current = player.currentSong {
                 let preview = scrobbler.cleanedTags(for: current)
@@ -61,12 +66,14 @@ struct LastFMView: View {
                     if let aa = preview.albumArtist { LabeledContent("Artista do Álbum", value: aa) }
                     if let tn = preview.trackNumber { LabeledContent("Nº da faixa", value: "\(tn)") }
                 }
+                .themedListRow(theme)
             }
 
             Section {
                 Toggle("Enviar também ao Navidrome", isOn: $scrobbler.sendToNavidrome)
             } header: { Text("Destinos") }
               footer: { Text("Se o seu Navidrome já envia ao Last.fm por conta própria, desative o Last.fm aqui (ou lá) para não duplicar os scrobbles.") }
+            .themedListRow(theme)
 
             Section {
                 LabeledContent("Aguardando envio", value: "\(scrobbler.pending.count)")
@@ -85,7 +92,9 @@ struct LastFMView: View {
                 }
             } header: { Text("Fila offline") }
               footer: { Text("Faixas ouvidas sem rede ficam guardadas com o horário real e são enviadas automaticamente quando a conexão voltar. Uma faixa conta após 50% ou 4 minutos tocados (mínimo 30 s de duração).") }
+            .themedListRow(theme)
         }
+        .themedListSurface(theme)
         .navigationTitle("Last.fm e Scrobbles")
         .navigationBarTitleDisplayMode(.inline)
         .textInputAutocapitalization(.never).autocorrectionDisabled()

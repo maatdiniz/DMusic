@@ -32,6 +32,7 @@ struct BusyIndicatorOverlay: View {
 
 private struct BusyIndicatorCard: View {
     let message: String
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         VStack(spacing: 14) {
@@ -48,13 +49,13 @@ private struct BusyIndicatorCard: View {
         .frame(width: 148, height: 118)
         .background(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(Color(red: 0.10, green: 0.10, blue: 0.12).opacity(0.94))
+                .fill(theme.busyCardFill)
         )
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.8)
+                .strokeBorder(theme.busyCardStroke, lineWidth: theme.isOLED ? 0.9 : 0.8)
         )
-        .shadow(color: .black.opacity(0.45), radius: 24, y: 10)
+        .shadow(color: theme.isOLED ? .clear : .black.opacity(0.45), radius: 24, y: 10)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(message)
     }

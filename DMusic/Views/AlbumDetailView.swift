@@ -6,6 +6,7 @@ struct AlbumDetailView: View {
     @Environment(AuthViewModel.self) private var auth
     @Environment(AudioPlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
+    @Environment(\.appTheme) private var theme
     @State private var album: Album?
     @State private var error: String?
 
@@ -107,7 +108,7 @@ struct AlbumDetailView: View {
                         Label("Aleatório", systemImage: "shuffle")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity).frame(height: 42)
-                            .background(Color.white.opacity(0.12), in: Capsule())
+                            .themedCapsuleControl(theme)
                     }
                     Button {
                         if allDownloaded { downloads.remove(songs) } else { Task { await downloads.download(songs) } }
@@ -117,7 +118,8 @@ struct AlbumDetailView: View {
                             else { Image(systemName: allDownloaded ? "arrow.down.circle.fill" : "arrow.down.circle") }
                         }
                         .foregroundStyle(allDownloaded ? Color.accentColor : .white)
-                        .frame(width: 46, height: 42).background(Color.white.opacity(0.12), in: Capsule())
+                        .frame(width: 46, height: 42)
+                        .themedCapsuleControl(theme)
                     }
                 }
                 .buttonStyle(.plain).disabled(songs.isEmpty).padding(.horizontal, 16)
@@ -135,6 +137,7 @@ struct AlbumDetailView: View {
                 }
             }
         }
+        .themedNavigationSurface(theme)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

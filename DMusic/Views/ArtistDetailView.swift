@@ -5,6 +5,7 @@ struct ArtistDetailView: View {
     let name: String
     @Environment(AuthViewModel.self) private var auth
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.appTheme) private var theme
     @State private var albums: [Album] = []
     @State private var songs: [Song] = []
     @State private var coverArt: String?
@@ -30,7 +31,8 @@ struct ArtistDetailView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(Color.white.opacity(0.08), in: Capsule())
+                                .background(theme.isOLED ? Color.black : Color.white.opacity(0.08), in: Capsule())
+                                .overlay(Capsule().strokeBorder(theme.badgeStroke, lineWidth: theme.isOLED ? 0.7 : 0))
                         }
                         .padding(.horizontal, 16)
 
@@ -56,7 +58,8 @@ struct ArtistDetailView: View {
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
                                 .padding(.horizontal, 8).padding(.vertical, 3)
-                                .background(Color.white.opacity(0.08), in: Capsule())
+                                .background(theme.isOLED ? Color.black : Color.white.opacity(0.08), in: Capsule())
+                                .overlay(Capsule().strokeBorder(theme.badgeStroke, lineWidth: theme.isOLED ? 0.7 : 0))
                         }
                         .padding(.horizontal, 16)
 
@@ -74,6 +77,7 @@ struct ArtistDetailView: View {
             }
             .padding(.vertical, 12)
         }
+        .themedNavigationSurface(theme)
         .overlay {
             if loading {
                 ProgressView()
@@ -133,7 +137,7 @@ struct ArtistDetailView: View {
                         Label("Aleatório", systemImage: "shuffle")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity).frame(height: 40)
-                            .background(Color.white.opacity(0.12), in: Capsule())
+                            .themedCapsuleControl(theme)
                     }
                 }
                 .buttonStyle(.plain)

@@ -6,6 +6,7 @@ struct PlaylistDetailView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
     @Environment(TrackAnalysisStore.self) private var analysisStore
+    @Environment(\.appTheme) private var theme
     @State private var songs: [Song] = []
     @State private var loading = true
     private var allDownloaded: Bool { !songs.isEmpty && songs.allSatisfy { downloads.isDownloaded($0.id) } }
@@ -27,7 +28,7 @@ struct PlaylistDetailView: View {
                     } label: {
                         Label("Aleatório", systemImage: "shuffle").font(.footnote.weight(.semibold))
                             .frame(maxWidth: .infinity).frame(height: 44)
-                            .background(Color.white.opacity(0.12), in: Capsule())
+                            .themedCapsuleControl(theme)
                     }
                     Button {
                         Task {
@@ -38,7 +39,7 @@ struct PlaylistDetailView: View {
                     } label: {
                         Label("DJ", systemImage: "waveform.path.ecg").font(.footnote.weight(.semibold))
                             .frame(maxWidth: .infinity).frame(height: 44)
-                            .background(Color.white.opacity(0.16), in: Capsule())
+                            .themedCapsuleControl(theme, highlighted: true)
                     }
                 }
                 .buttonStyle(.plain).disabled(songs.isEmpty).padding(.horizontal)
@@ -48,7 +49,7 @@ struct PlaylistDetailView: View {
                     Label(allDownloaded ? "Remover downloads" : "Baixar playlist",
                           systemImage: allDownloaded ? "arrow.down.circle.fill" : "arrow.down.circle")
                         .frame(maxWidth: .infinity).frame(height: 44)
-                        .background(Color.white.opacity(0.12), in: Capsule())
+                        .themedCapsuleControl(theme)
                 }
                 .buttonStyle(.plain).disabled(songs.isEmpty).padding(.horizontal)
                 LazyVStack(spacing: 0) {
@@ -73,6 +74,7 @@ struct PlaylistDetailView: View {
                 }
             }.padding(.top, 8)
         }
+        .themedNavigationSurface(theme)
         .overlay { if loading { ProgressView() } }
         .navigationTitle(playlist.name)
         .navigationBarTitleDisplayMode(.inline)

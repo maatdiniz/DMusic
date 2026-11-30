@@ -8,10 +8,14 @@ struct NowPlayingView: View {
     @State private var showAutomixStudio = false
     /// Altura livre entre a base da capa e o título da música (para centralizar o BPM das capas na mixagem).
     @State private var stageGap: CGFloat = 60
-    @State private var dismissDragY: CGFloat = 0
     @AppStorage("nowplaying_spectrogram_mode") private var showSpectrogram = false
+    /// Modo nerd: véu de depuração por cima da capa/espectrograma (liga e desliga na fila de reprodução).
+    @AppStorage("nerd_mode") private var nerdMode = false
+    /// Área do painel nerd na tela: arrastar por ali rola o painel, nunca reduz a tela para o miniplayer.
+    @State private var nerdFrame: CGRect = .zero
     @Environment(FavoritesStore.self) private var favorites
     @Environment(TrackAnalysisStore.self) private var analysisStore
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         ZStack {
@@ -28,6 +32,7 @@ struct NowPlayingView: View {
 
                 Spacer(minLength: 0)
 
+                Group {
                 if showSpectrogram {
                     // Borda a borda (ignora o recuo lateral de 20 pt), sem cantos arredondados nem sombra
                     ScrollingSpectrogramView()
@@ -49,6 +54,16 @@ struct NowPlayingView: View {
                         onSwipePrevious: { player.previous() },
                         chipGap: stageGap
                     )
+                }
+                }
+                // Modo nerd: um véu de tamanho fixo (canto a canto, alto o bastante para cobrir o espectrograma e as capas),
+                // centrado no palco, igual nas duas visualizações; as informações usam só a largura de uma capa
+                .overlay(alignment: .center) {
+                    if nerdMode {
+                        NerdStatsOverlay()
+                            .containerRelativeFrame(.horizontal)
+                            .frame(height: NerdStatsOverlay.fixedHeight)
+                    }
                 }
 
                 Spacer(minLength: 0)
@@ -78,30 +93,13 @@ struct NowPlayingView: View {
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
         }
-        .offset(y: dismissDragY)
-        .gesture(
-            DragGesture(minimumDistance: 14)
-                .onChanged { v in
-                    if v.translation.height > 0 {
-                        dismissDragY = v.translation.height
-                    }
-                }
-                .onEnded { v in
-                    if v.translation.height > 110 || v.predictedEndTranslation.height > 220 {
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            dismissDragY = 600
-                        }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-                            player.showNowPlaying = false
-                            dismissDragY = 0
-                        }
-                    } else {
-                        withAnimation(.spring(duration: 0.35, bounce: 0.15)) {
-                            dismissDragY = 0
-                        }
-                    }
-                }
-        )
+        .onPreferenceChange(NerdStatsFrameKey.self) { nerdFrame = $0 }
+        // A amostragem do modo nerd é da tela, não de cada visualização: trocar capa/espectrograma não reinicia os gráficos
+        .onChange(of: nerdMode, initial: true) { _, on in
+            if on { NerdStatsModel.shared.start(player: player) } else { NerdStatsModel.shared.stop(clear: true) }
+        }
+        .onDisappear { NerdStatsModel.shared.stop(clear: false) }
+        .modifier(DragToMiniPlayerModifier(excludedRect: nerdFrame) { player.showNowPlaying = false })
     }
 
     // MARK: - Subviews
@@ -116,7 +114,7 @@ struct NowPlayingView: View {
                 Image(systemName: "chevron.down")
                     .font(.subheadline.weight(.bold))
                     .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.1), in: Circle())
+                    .themedCircleControl(theme)
             }
             .buttonStyle(.plain)
 
@@ -161,13 +159,25 @@ struct NowPlayingView: View {
                     showSpectrogram.toggle()
                 }
             } label: {
+                let activeCyan = Color(red: 0.25, green: 0.78, blue: 1.0)
                 Image(systemName: showSpectrogram ? "photo.fill" : "waveform")
                     .font(.subheadline.weight(.bold))
-                    .foregroundStyle(showSpectrogram ? Color(red: 0.25, green: 0.78, blue: 1.0) : .white)
+                    .foregroundStyle(showSpectrogram ? activeCyan : .white)
                     .frame(width: 36, height: 36)
                     .background(
-                        (showSpectrogram ? Color(red: 0.25, green: 0.78, blue: 1.0).opacity(0.20) : Color.white.opacity(0.1)),
+                        showSpectrogram
+                            ? (theme.isOLED ? Color.black : activeCyan.opacity(0.20))
+                            : theme.circleButtonFill,
                         in: Circle()
+                    )
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                showSpectrogram
+                                    ? (theme.isOLED ? activeCyan.opacity(0.75) : Color.clear)
+                                    : theme.circleButtonStroke,
+                                lineWidth: theme.isOLED ? 0.9 : 0
+                            )
                     )
             }
             .buttonStyle(.plain)
@@ -179,7 +189,7 @@ struct NowPlayingView: View {
                 Image(systemName: "ellipsis")
                     .font(.subheadline.weight(.bold))
                     .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.1), in: Circle())
+                    .themedCircleControl(theme)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Mais opções")
@@ -354,7 +364,7 @@ struct NowPlayingView: View {
 
     private var bottomDock: some View {
         HStack(spacing: 12) {
-            AirPlayRouteButton().styled()
+            AirPlayRouteButton().styled(theme)
 
             Spacer(minLength: 8)
 
@@ -662,37 +672,46 @@ private struct AutomixPillBadgeView: View {
 /// com anel de LED verde iluminado quando aceso (`isPlaying == true`) e LED apagado quando em pausa.
 private struct DJControllerPlayPauseButton: View {
     let isPlaying: Bool
+    @Environment(\.appTheme) private var theme
 
     private let ledGreen = Color(red: 0.12, green: 0.84, blue: 0.38)
 
     var body: some View {
         ZStack {
-            // Glow externo difuso do LED verde quando aceso
-            Circle()
-                .fill(ledGreen.opacity(isPlaying ? 0.28 : 0.0))
-                .frame(width: 78, height: 78)
-                .blur(radius: 10)
+            if !theme.isOLED {
+                // Glow externo difuso do LED verde quando aceso
+                Circle()
+                    .fill(ledGreen.opacity(isPlaying ? 0.28 : 0.0))
+                    .frame(width: 78, height: 78)
+                    .blur(radius: 10)
+            }
 
-            // Base metálica escura do botão da controladora
-            Circle()
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            Color(white: 0.22),
-                            Color(white: 0.11),
-                            Color(white: 0.06)
-                        ],
-                        center: .topLeading,
-                        startRadius: 4,
-                        endRadius: 56
+            // Base do botão (metálica no padrão; preto absoluto no OLED)
+            if theme.isOLED {
+                Circle()
+                    .fill(Color.black)
+                    .frame(width: 68, height: 68)
+            } else {
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color(white: 0.22),
+                                Color(white: 0.11),
+                                Color(white: 0.06)
+                            ],
+                            center: .topLeading,
+                            startRadius: 4,
+                            endRadius: 56
+                        )
                     )
-                )
-                .frame(width: 68, height: 68)
-                .shadow(color: .black.opacity(0.6), radius: 10, y: 5)
+                    .frame(width: 68, height: 68)
+                    .shadow(color: .black.opacity(0.6), radius: 10, y: 5)
+            }
 
             // Friso interno escovado
             Circle()
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                .strokeBorder(Color.white.opacity(theme.isOLED ? 0.12 : 0.08), lineWidth: 1)
                 .frame(width: 58, height: 58)
 
             // Anel de LED verde em volta (aceso com brilho neon ou apagado fosco)
@@ -700,19 +719,19 @@ private struct DJControllerPlayPauseButton: View {
                 .strokeBorder(
                     isPlaying
                         ? ledGreen
-                        : Color(red: 0.12, green: 0.32, blue: 0.18).opacity(0.45),
+                        : (theme.isOLED ? Color.white.opacity(0.22) : Color(red: 0.12, green: 0.32, blue: 0.18).opacity(0.45)),
                     lineWidth: isPlaying ? 3.2 : 2.0
                 )
                 .frame(width: 66, height: 66)
-                .shadow(color: isPlaying ? ledGreen.opacity(0.9) : .clear, radius: 8, x: 0, y: 0)
-                .shadow(color: isPlaying ? ledGreen.opacity(0.5) : .clear, radius: 14, x: 0, y: 0)
+                .shadow(color: isPlaying ? ledGreen.opacity(theme.isOLED ? 0.72 : 0.9) : .clear, radius: theme.isOLED ? 6 : 8, x: 0, y: 0)
+                .shadow(color: isPlaying && !theme.isOLED ? ledGreen.opacity(0.5) : .clear, radius: 14, x: 0, y: 0)
 
             // Ícone Play / Pause central
             Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                 .font(.system(size: 25, weight: .bold))
-                .foregroundStyle(isPlaying ? ledGreen : Color.white.opacity(0.82))
+                .foregroundStyle(isPlaying ? ledGreen : Color.white.opacity(theme.isOLED ? 0.92 : 0.82))
                 .offset(x: isPlaying ? 0 : 1.5)
-                .shadow(color: isPlaying ? ledGreen.opacity(0.65) : .clear, radius: 6)
+                .shadow(color: isPlaying ? ledGreen.opacity(theme.isOLED ? 0.45 : 0.65) : .clear, radius: 6)
         }
         .frame(width: 74, height: 74)
         .animation(.easeInOut(duration: 0.22), value: isPlaying)
@@ -732,9 +751,9 @@ private struct AirPlayRouteButton: UIViewRepresentable {
 }
 
 extension AirPlayRouteButton {
-    func styled() -> some View {
+    func styled(_ theme: AppTheme) -> some View {
         self.frame(width: 36, height: 36)
-            .background(Color.white.opacity(0.1), in: Circle())
+            .themedCircleControl(theme)
     }
 }
 
@@ -813,6 +832,7 @@ private struct MarqueeText: View {
 
 struct AutomixStudioSheet: View {
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -910,40 +930,45 @@ struct AutomixStudioSheet: View {
                     .padding(.bottom, 28)
                 }
             }
-            .background(DarkSheetTheme.background.ignoresSafeArea())
+            .background(theme.sheetBackground.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
         }
+        .themedSheetBackground(theme, alwaysCustom: true)
         .preferredColorScheme(.dark)
     }
 }
 
-/// Fundo da tela de reprodução: a capa borrada. O desfoque (caro na GPU) é calculado numa versão 8× menor da
-/// imagem e depois ampliada, o que dá o mesmo visual com ~1/64 dos pixels; e, por ser uma view própria que só
-/// depende da capa, não é recalculada quando a posição da faixa muda.
+/// Fundo da tela de reprodução: a capa borrada no modo padrão, ou preto absoluto (#000000) no modo OLED.
+/// O desfoque (caro na GPU) é calculado numa versão 8× menor da imagem e depois ampliada, o que dá o mesmo
+/// visual com ~1/64 dos pixels; e, por ser uma view própria que só depende da capa, não é recalculada quando
+/// a posição da faixa muda.
 private struct AmbientCoverBackground: View {
     let coverArt: String?
+    @Environment(\.appTheme) private var theme
     private static let shrink: CGFloat = 8
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let coverArt {
-                GeometryReader { geo in
-                    CoverArtView(coverArt: coverArt, size: 300, cornerRadius: 0)
-                        .frame(width: geo.size.width * 1.4 / Self.shrink, height: geo.size.height * 1.2 / Self.shrink)
-                        .blur(radius: 75 / Self.shrink)
-                        .scaleEffect(Self.shrink)
-                        .opacity(0.42)
-                        .position(x: geo.size.width / 2, y: geo.size.height * 0.35)
+            if theme.showAmbientNowPlayingBlur {
+                if let coverArt {
+                    GeometryReader { geo in
+                        CoverArtView(coverArt: coverArt, size: 300, cornerRadius: 0)
+                            .frame(width: geo.size.width * 1.4 / Self.shrink, height: geo.size.height * 1.2 / Self.shrink)
+                            .blur(radius: 75 / Self.shrink)
+                            .scaleEffect(Self.shrink)
+                            .opacity(0.42)
+                            .position(x: geo.size.width / 2, y: geo.size.height * 0.35)
+                    }
+                    .ignoresSafeArea()
                 }
+                LinearGradient(
+                    colors: [Color.black.opacity(0.25), Color.black.opacity(0.65), Color.black.opacity(0.92)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
                 .ignoresSafeArea()
             }
-            LinearGradient(
-                colors: [Color.black.opacity(0.25), Color.black.opacity(0.65), Color.black.opacity(0.92)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
         }
     }
 }
@@ -1008,4 +1033,57 @@ private struct NowPlayingScrubberView: View {
 private struct StageGapKey: PreferenceKey {
     static let defaultValue: CGFloat = 60
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+
+/// Arrastar a tela de reprodução para baixo a reduz para o miniplayer.
+///
+/// O deslocamento vive neste modificador (e não na tela inteira): a cada toque só ele é recalculado, o resto da tela
+/// de reprodução não é reavaliado, o que tirava a fluidez do gesto. O gesto só começa quando o movimento é
+/// predominantemente vertical (não briga com o deslizar da capa nem com a barra de progresso) e é simultâneo, então
+/// também funciona começando por cima da capa.
+private struct DragToMiniPlayerModifier: ViewModifier {
+    /// Toques que começam dentro desta área (em coordenadas da tela) não minimizam a tela.
+    let excludedRect: CGRect
+    let onDismiss: () -> Void
+    @State private var dragY: CGFloat = 0
+    /// `nil` = ainda não decidiu a direção deste toque; `true` = arrasto vertical nosso; `false` = ignorar.
+    @State private var engaged: Bool?
+
+    func body(content: Content) -> some View {
+        let progress = min(max(dragY / 520, 0), 1)
+        content
+            .scaleEffect(1 - progress * 0.05, anchor: .top)
+            .clipShape(RoundedRectangle(cornerRadius: progress * 28, style: .continuous))
+            .offset(y: dragY)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 10, coordinateSpace: .global)
+                    .onChanged { v in
+                        if engaged == nil {
+                            let w = abs(v.translation.width), h = v.translation.height
+                            engaged = !excludedRect.contains(v.startLocation) && h > 0 && h > w * 1.2
+                        }
+                        guard engaged == true else { return }
+                        // Acima do ponto de partida a tela resiste (não sobe), abaixo acompanha o dedo
+                        dragY = max(0, v.translation.height)
+                    }
+                    .onEnded { v in
+                        defer { engaged = nil }
+                        guard engaged == true else { return }
+                        let shouldDismiss = v.translation.height > 120 || v.predictedEndTranslation.height > 320
+                        if shouldDismiss {
+                            // Termina de descer e só então remove a tela, sem animação extra de saída
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                dragY = 900
+                            } completion: {
+                                var t = Transaction()
+                                t.disablesAnimations = true
+                                withTransaction(t) { onDismiss() }
+                            }
+                        } else {
+                            withAnimation(.spring(duration: 0.34, bounce: 0.18)) { dragY = 0 }
+                        }
+                    }
+            )
+    }
 }

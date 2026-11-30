@@ -8,6 +8,7 @@ struct GenreInventoryView: View {
     var only: GenreFamily? = nil
     @Environment(AuthViewModel.self) private var auth
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.appTheme) private var theme
     @State private var revision = 0
     @State private var starting = false
     @State private var notice: String?
@@ -50,6 +51,7 @@ struct GenreInventoryView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            .themedListRow(theme)
             ForEach(groups) { group in
                 Section {
                     ForEach(group.entries) { e in
@@ -83,8 +85,10 @@ struct GenreInventoryView: View {
                         Text("Vizinhas: " + group.family.neighbors.map(\.rawValue).joined(separator: ", "))
                     }
                 }
+                .themedListRow(theme)
             }
         }
+        .themedListSurface(theme)
         .navigationTitle(only?.rawValue ?? "Gêneros")
         .navigationBarTitleDisplayMode(.inline)
         .playerBottomSpace()
@@ -129,7 +133,8 @@ struct GenreInventoryView: View {
         .buttonStyle(.borderless)
         .font(.system(size: 14, weight: .semibold))
         .foregroundStyle(.white)
-        .background(Color.white.opacity(0.10), in: Capsule())
+        .background(theme.isOLED ? Color.black : Color.white.opacity(0.10), in: Capsule())
+        .overlay(Capsule().strokeBorder(theme.secondaryButtonStroke, lineWidth: theme.isOLED ? 0.8 : 0))
         .disabled(starting)
     }
 

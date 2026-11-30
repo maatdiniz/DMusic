@@ -7,6 +7,7 @@ struct LibraryView: View {
     @Environment(RecentSongsCache.self) private var recents
     @Environment(FavoritesStore.self) private var favorites
     @Environment(TrackAnalysisStore.self) private var analysisStore
+    @Environment(\.appTheme) private var theme
     @State private var vm = LibraryViewModel()
     @State private var loadingFullLibrary = false
     private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
@@ -23,6 +24,7 @@ struct LibraryView: View {
                 }
                 .padding(.vertical)
             }
+            .themedNavigationSurface(theme)
             .overlay { if vm.isLoading && isEmptyLoading { ProgressView() } }
             .navigationTitle("Biblioteca")
             .playerBottomSpace()
@@ -58,7 +60,13 @@ struct LibraryView: View {
                     Button { vm.section = s } label: {
                         Text(s.rawValue).font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 14).padding(.vertical, 7)
-                            .background(vm.section == s ? Color.accentColor : Color.white.opacity(0.12), in: Capsule())
+                            .background(vm.section == s ? Color.accentColor : theme.secondaryButtonFill, in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    vm.section == s ? Color.clear : theme.secondaryButtonStroke,
+                                    lineWidth: theme.isOLED ? 0.85 : 0
+                                )
+                            )
                             .foregroundStyle(.white)
                     }.buttonStyle(.plain)
                 }
@@ -217,7 +225,7 @@ struct LibraryView: View {
                     }
                     .font(.footnote.weight(.semibold))
                     .frame(maxWidth: .infinity).frame(height: 42)
-                    .background(Color.white.opacity(0.12), in: Capsule())
+                    .themedCapsuleControl(theme)
                 }
 
                 Button {
@@ -249,7 +257,7 @@ struct LibraryView: View {
                     }
                     .font(.footnote.weight(.semibold))
                     .frame(maxWidth: .infinity).frame(height: 42)
-                    .background(Color.white.opacity(0.16), in: Capsule())
+                    .themedCapsuleControl(theme, highlighted: true)
                 }
             }
             .buttonStyle(.plain).disabled(vm.songs.isEmpty || loadingFullLibrary).padding(.horizontal)
@@ -290,7 +298,7 @@ struct LibraryView: View {
             }
             Button { player.playAll(songs, shuffled: true, source: source) } label: {
                 Label("Aleatório", systemImage: "shuffle").frame(maxWidth: .infinity).frame(height: 42)
-                    .background(Color.white.opacity(0.12), in: Capsule())
+                    .themedCapsuleControl(theme)
             }
         }.buttonStyle(.plain).padding(.horizontal)
     }

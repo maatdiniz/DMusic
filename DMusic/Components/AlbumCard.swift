@@ -4,6 +4,7 @@ struct AlbumCard: View {
     let album: Album
     var width: CGFloat? = nil
     var badge: String? = nil
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -15,7 +16,16 @@ struct AlbumCard: View {
                     Text(badge.uppercased())
                         .font(.system(size: 9, weight: .bold, design: .rounded))
                         .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(.ultraThinMaterial, in: Capsule())
+                        .background {
+                            if theme.isOLED {
+                                Capsule().fill(Color.black.opacity(0.90))
+                            } else {
+                                Capsule().fill(.ultraThinMaterial)
+                            }
+                        }
+                        .overlay(
+                            Capsule().strokeBorder(theme.isOLED ? Color.white.opacity(0.24) : Color.clear, lineWidth: 0.6)
+                        )
                         .padding(6)
                 }
             }

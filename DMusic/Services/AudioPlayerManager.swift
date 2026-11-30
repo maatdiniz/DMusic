@@ -102,6 +102,38 @@ final class AudioPlayerManager {
     /// Seletor de playlist, aberto depois que o menu fecha.
     var playlistPicker: PlaylistPickerRequest?
 
+    /// Marca uma transição já tocada como perfeita: trava a receita exata que tocou para esse par e envia o exemplo ao
+    /// servidor, que passa a reaproveitá-la em pares parecidos.
+    func markTransitionPerfect(_ entry: TransitionAuditEntry) {
+        guard let store = transitionAudit else { return }
+        store.saveOverride(store.perfectOverride(for: entry), entryId: entry.id)
+        reprepareCurrentPairIfMatching(from: entry.fromSongId, to: entry.toSongId)
+        sendTransitionFeedback(entry: entry, verdict: .approved, bars: entry.bars, volume: entry.volumeCurveEnum,
+                               eq: entry.eqStyleEnum, filter: entry.filterStyleEnum, reverb: entry.reverbTail)
+    }
+
+    /// Envia ao servidor o veredito e a receita (aprendizado por exemplos). Falha de rede não atrapalha o uso.
+    func sendTransitionFeedback(entry: TransitionAuditEntry, verdict: TransitionVerdict, bars: Int,
+                                volume: AutomixVolumeCurve, eq: AutomixEQStyle, filter: AutomixFilterStyle, reverb: Bool) {
+        guard let client = mixClient else { return }
+        let payload: [String: Any] = [
+            "from": entry.fromSongId,
+            "to": entry.toSongId,
+            "verdict": verdict.rawValue,
+            "recipe": [
+                "bars": bars,
+                "volume_curve": volume.rawValue,
+                "eq_style": eq.rawValue,
+                "filter_style": filter.rawValue,
+                "reverb_tail": reverb,
+                "bass_swap_at_progress": entry.bassSwapAtProgress,
+                "bass_cut_db": Double(entry.bassCutDb)
+            ] as [String: Any]
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        Task.detached(priority: .utility) { try? await client.sendTransitionFeedback(body: body) }
+    }
+
     /// Seletor de gêneros (música ou álbum), aberto depois que o menu fecha.
     var genrePicker: GenrePickerRequest?
 

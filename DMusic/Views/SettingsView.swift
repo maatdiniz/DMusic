@@ -1,19 +1,10 @@
 import SwiftUI
 import Combine
 
-enum DarkSheetTheme {
-    static let background = Color(red: 0.055, green: 0.058, blue: 0.068)
-    static let cardFill = Color.white.opacity(0.06)
-    static let cardStroke = Color.white.opacity(0.08)
-    static let divider = Color.white.opacity(0.07)
-    static let headerText = Color.white.opacity(0.48)
-    static let footerText = Color.white.opacity(0.46)
-    static let secondaryText = Color.white.opacity(0.58)
-}
-
 struct DarkSheetHeader: View {
     let title: String
     let onClose: () -> Void
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         HStack {
@@ -26,7 +17,7 @@ struct DarkSheetHeader: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(Color.white.opacity(0.85))
                     .frame(width: 30, height: 30)
-                    .background(Color.white.opacity(0.10), in: Circle())
+                    .themedCircleControl(theme)
             }
             .buttonStyle(.plain)
         }
@@ -40,6 +31,7 @@ struct DarkCardSection<Content: View>: View {
     let header: String?
     let footer: String?
     @ViewBuilder let content: () -> Content
+    @Environment(\.appTheme) private var theme
 
     init(_ header: String? = nil, footer: String? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.header = header
@@ -53,21 +45,21 @@ struct DarkCardSection<Content: View>: View {
                 Text(header.uppercased())
                     .font(.caption2.weight(.bold))
                     .tracking(0.8)
-                    .foregroundStyle(DarkSheetTheme.headerText)
+                    .foregroundStyle(theme.headerText)
                     .padding(.horizontal, 4)
             }
             VStack(spacing: 0) {
                 content()
             }
-            .background(DarkSheetTheme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(theme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(DarkSheetTheme.cardStroke, lineWidth: 0.7)
+                    .strokeBorder(theme.cardStroke, lineWidth: theme.cardStrokeWidth)
             )
             if let footer, !footer.isEmpty {
                 Text(footer)
                     .font(.caption)
-                    .foregroundStyle(DarkSheetTheme.footerText)
+                    .foregroundStyle(theme.footerText)
                     .padding(.horizontal, 4)
             }
         }
@@ -75,9 +67,11 @@ struct DarkCardSection<Content: View>: View {
 }
 
 struct DarkCardDivider: View {
+    @Environment(\.appTheme) private var theme
+
     var body: some View {
         Rectangle()
-            .fill(DarkSheetTheme.divider)
+            .fill(theme.divider)
             .frame(height: 0.5)
             .padding(.leading, 14)
     }
@@ -86,6 +80,7 @@ struct DarkCardDivider: View {
 struct DarkLabeledRow: View {
     let title: String
     let value: String
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         HStack {
@@ -95,7 +90,7 @@ struct DarkLabeledRow: View {
             Spacer()
             Text(value)
                 .font(.subheadline)
-                .foregroundStyle(DarkSheetTheme.secondaryText)
+                .foregroundStyle(theme.secondaryText)
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
@@ -123,6 +118,7 @@ struct DarkMenuPickerRow<SelectionValue: Hashable>: View {
     @Binding var selection: SelectionValue
     let valueLabel: String
     let options: [(value: SelectionValue, label: String)]
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         HStack {
@@ -146,7 +142,7 @@ struct DarkMenuPickerRow<SelectionValue: Hashable>: View {
                 HStack(spacing: 5) {
                     Text(valueLabel)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                     Image(systemName: "chevron.up.chevron.down")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(Color.white.opacity(0.38))
@@ -163,6 +159,7 @@ struct DarkNavRow<Destination: View>: View {
     var icon: String? = nil
     var value: String? = nil
     @ViewBuilder let destination: () -> Destination
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         NavigationLink(destination: destination) {
@@ -180,7 +177,7 @@ struct DarkNavRow<Destination: View>: View {
                 if let value, !value.isEmpty {
                     Text(value)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
@@ -191,6 +188,161 @@ struct DarkNavRow<Destination: View>: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+private struct AppearanceSelectorView: View {
+    @Binding var selection: AppAppearance
+    @Environment(\.appTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(AppAppearance.allCases) { option in
+                let isSelected = selection == option
+                Button {
+                    guard selection != option else { return }
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        selection = option
+                    }
+                } label: {
+                    VStack(alignment: .leading, spacing: 8) {
+                        previewMockup(for: option)
+
+                        HStack(alignment: .center, spacing: 5) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 4) {
+                                    Text(option.title)
+                                        .font(.caption.weight(.bold))
+                                        .foregroundStyle(.white)
+                                        .lineLimit(1)
+                                    if let badge = option.badge {
+                                        Text(badge)
+                                            .font(.system(size: 8.5, weight: .black, design: .rounded))
+                                            .foregroundStyle(Color(red: 0.04, green: 0.52, blue: 1.0))
+                                            .padding(.horizontal, 4.5)
+                                            .padding(.vertical, 1.5)
+                                            .background(
+                                                Color(red: 0.04, green: 0.52, blue: 1.0).opacity(0.16),
+                                                in: Capsule()
+                                            )
+                                    }
+                                }
+                                Text(option.subtitle)
+                                    .font(.caption2)
+                                    .foregroundStyle(theme.secondaryText)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 2)
+                            Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(isSelected ? Color(red: 0.04, green: 0.52, blue: 1.0) : Color.white.opacity(0.28))
+                        }
+                    }
+                    .padding(9)
+                    .background(
+                        option == .oled ? Color.black : Color.white.opacity(isSelected ? 0.05 : 0.025),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? Color(red: 0.04, green: 0.52, blue: 1.0) : theme.cardStroke,
+                                lineWidth: isSelected ? 1.5 : 0.8
+                            )
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(10)
+    }
+
+    private func previewMockup(for option: AppAppearance) -> some View {
+        let isOLED = (option == .oled)
+        let canvas = isOLED ? Color.black : Color(red: 0.055, green: 0.058, blue: 0.068)
+        let tileFill = isOLED ? Color.black : Color.white.opacity(0.11)
+        let tileStroke = isOLED ? Color.white.opacity(0.24) : Color.clear
+        let barFill = isOLED ? Color.black : Color(red: 0.11, green: 0.115, blue: 0.135)
+        let tabFill = isOLED ? Color.black : Color(red: 0.075, green: 0.078, blue: 0.095)
+
+        return ZStack(alignment: .bottom) {
+            canvas
+
+            if !isOLED {
+                RadialGradient(
+                    colors: [Color(red: 0.16, green: 0.44, blue: 0.92).opacity(0.32), .clear],
+                    center: .top,
+                    startRadius: 2,
+                    endRadius: 56
+                )
+            }
+
+            VStack(spacing: 5) {
+                HStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(tileFill)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(tileStroke, lineWidth: 0.7)
+                        )
+                        .frame(height: 26)
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(tileFill)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(tileStroke, lineWidth: 0.7)
+                        )
+                        .frame(height: 26)
+                }
+                .padding(.horizontal, 8)
+                .padding(.top, 9)
+
+                Spacer(minLength: 0)
+
+                // Mini player mockup
+                HStack(spacing: 5) {
+                    RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+                        .fill(Color(red: 0.04, green: 0.52, blue: 1.0))
+                        .frame(width: 11, height: 11)
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Color.white.opacity(0.75))
+                        .frame(width: 34, height: 3.5)
+                    Spacer()
+                    Circle()
+                        .fill(Color(red: 0.12, green: 0.88, blue: 0.42))
+                        .frame(width: 6, height: 6)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4.5)
+                .background(barFill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(isOLED ? Color.white.opacity(0.24) : Color.white.opacity(0.10), lineWidth: 0.6)
+                )
+                .padding(.horizontal, 6)
+
+                // Bottom TabBar mockup
+                HStack(spacing: 14) {
+                    Circle().fill(.white).frame(width: 4, height: 4)
+                    Circle().fill(Color.white.opacity(0.35)).frame(width: 4, height: 4)
+                    Circle().fill(Color.white.opacity(0.35)).frame(width: 4, height: 4)
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 14)
+                .background(tabFill)
+                .overlay(alignment: .top) {
+                    Rectangle().fill(Color.white.opacity(isOLED ? 0.16 : 0.08)).frame(height: 0.5)
+                }
+            }
+        }
+        .frame(height: 76)
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.white.opacity(isOLED ? 0.22 : 0.10), lineWidth: 0.7)
+        )
     }
 }
 
@@ -210,12 +362,20 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var settings = settings
         @Bindable var player = player
+        let theme = settings.appearance.theme
         NavigationStack {
             VStack(spacing: 0) {
                 DarkSheetHeader(title: "Ajustes") { dismiss() }
 
                 ScrollView {
                     VStack(spacing: 18) {
+                        DarkCardSection(
+                            "Aparência",
+                            footer: settings.appearance.footerNote
+                        ) {
+                            AppearanceSelectorView(selection: $settings.appearance)
+                        }
+
                         DarkCardSection(
                             "Reprodução",
                             footer: "O Automix sincroniza grade constante de batidas, BPM, Roda de Camelot (1A–12B) e Vibe acústico 24D (\(analysisStore.items.count) faixas sincronizadas), alinhando frases musicais de 4 compassos com equalização DJ e saída suave. Álbuns ouvidos em ordem mantêm Gapless puro."
@@ -407,11 +567,13 @@ struct SettingsView: View {
                     .padding(.bottom, 28)
                 }
             }
-            .background(DarkSheetTheme.background.ignoresSafeArea())
+            .background(theme.sheetBackground.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .task { await refresh() }
             .onChange(of: settings.recentLimitMB) { _, _ in recents.trim(protecting: playingIds) }
         }
+        .environment(\.appTheme, theme)
+        .themedSheetBackground(theme, alwaysCustom: true)
         .preferredColorScheme(.dark)
         .alert("Tocar junto com outros apps", isPresented: $showMixWarning) {
             Button("Cancelar", role: .cancel) {}
@@ -444,6 +606,7 @@ struct SettingsView: View {
 struct AutomixLogsView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(TrackAnalysisStore.self) private var analysisStore
+    @Environment(\.appTheme) private var theme
     @State private var selectedTab = 1
 
     var body: some View {
@@ -462,6 +625,7 @@ struct AutomixLogsView: View {
                 LiveConsoleLogView()
             }
         }
+        .themedNavigationSurface(theme)
         .navigationTitle("Log Completo")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -505,6 +669,7 @@ struct AutomixLogsView: View {
                 } footer: {
                     Text("Pontuação de cada encaixe (0–100 pts): BPM (até 36 pts, ±15%) + Vibe/Timbre 24D (até 36 pts) + Tom Camelot (até 20 pts) + Energia (até 8 pts) + Bônus de Gênero (+4 pts).")
                 }
+                .themedListRow(theme)
 
                 Section {
                     ForEach(report.steps) { step in
@@ -522,7 +687,10 @@ struct AutomixLogsView: View {
                                         .foregroundStyle(step.sourceTag == "Local" ? .orange : .secondary)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1.5)
-                                        .background(Color.white.opacity(0.08), in: Capsule())
+                                        .background(theme.badgeFill, in: Capsule())
+                                        .overlay(
+                                            Capsule().strokeBorder(theme.badgeStroke, lineWidth: theme.isOLED ? 0.6 : 0)
+                                        )
                                 }
                                 Spacer()
                                 scorePill(score: step.totalScore)
@@ -569,7 +737,9 @@ struct AutomixLogsView: View {
                 } header: {
                     Text("Como a Ordem Foi Escolhida (Passo a Passo)")
                 }
+                .themedListRow(theme)
             }
+            .themedListSurface(theme)
         } else {
             ContentUnavailableView(
                 "Nenhuma Fila Aleatória Ativa",
@@ -595,6 +765,7 @@ struct AutomixLogsView: View {
 
 /// Exibição bruta do console em tempo real: texto monoespaçado, sem firulas, com cópia e auto-scroll.
 private struct LiveConsoleLogView: View {
+    @Environment(\.appTheme) private var theme
     @State private var logText: String = ""
     @State private var autoScroll: Bool = true
     private let timer = Timer.publish(every: 1.0, on: .main, in: .common).autoconnect()
@@ -631,7 +802,7 @@ private struct LiveConsoleLogView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(Color(uiColor: .secondarySystemBackground))
+            .background(theme.consoleToolbar)
 
             Divider()
 
@@ -645,7 +816,7 @@ private struct LiveConsoleLogView: View {
                         .textSelection(.enabled)
                         .id("bottom_anchor")
                 }
-                .background(Color(red: 0.07, green: 0.08, blue: 0.10))
+                .background(theme.consoleBackground)
                 .onChange(of: logText) { _, _ in
                     if autoScroll {
                         withAnimation(.easeOut(duration: 0.15)) {

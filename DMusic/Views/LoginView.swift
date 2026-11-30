@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LoginView: View {
     @Environment(AuthViewModel.self) private var auth
+    @Environment(\.appTheme) private var theme
     @FocusState private var focus: Field?
     enum Field { case url, user, pass }
 
@@ -55,6 +56,10 @@ struct LoginView: View {
 
     private func field<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         content().padding(14)
-            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(theme.inputFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(theme.inputStroke, lineWidth: theme.isOLED ? 0.85 : 0)
+            )
     }
 }

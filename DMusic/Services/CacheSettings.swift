@@ -75,6 +75,7 @@ final class CacheSettings {
     var cacheOnlyWifi: Bool { didSet { save(cacheOnlyWifi, "cache_only_wifi") } }
     var resumePlayback: Bool { didSet { save(resumePlayback, "resume_playback") } }
     var volumeCompensation: VolumeCompensationLevel { didSet { save(volumeCompensation.rawValue, "volume_compensation") } }
+    var appearance: AppAppearance { didSet { save(appearance.rawValue, "app_appearance") } }
 
     init() {
         let d = UserDefaults.standard
@@ -84,6 +85,7 @@ final class CacheSettings {
         cacheOnlyWifi = d.object(forKey: "cache_only_wifi") as? Bool ?? true
         resumePlayback = d.object(forKey: "resume_playback") as? Bool ?? true
         volumeCompensation = VolumeCompensationLevel(rawValue: d.string(forKey: "volume_compensation") ?? "") ?? .off
+        appearance = AppAppearance(rawValue: d.string(forKey: "app_appearance") ?? "") ?? .oled
     }
 
     private func save(_ v: Any, _ key: String) { UserDefaults.standard.set(v, forKey: key) }

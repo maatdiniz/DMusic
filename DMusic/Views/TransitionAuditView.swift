@@ -3,6 +3,8 @@ import SwiftUI
 /// Tela principal de Auditoria de Transições (Histórico de mixagens executadas + Receitas salvas por par).
 struct TransitionAuditView: View {
     @Environment(TransitionAuditStore.self) private var auditStore
+    @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.appTheme) private var theme
     @State private var selectedTab = 0
     @State private var confirmClearHistory = false
     @State private var confirmClearOverrides = false
@@ -23,7 +25,8 @@ struct TransitionAuditView: View {
                 overridesListView
             }
         }
-        .background(DarkSheetTheme.background.ignoresSafeArea())
+        .background(theme.sheetBackground.ignoresSafeArea())
+        .themedNavigationSurface(theme)
         .navigationTitle("Auditoria de Mix")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -85,7 +88,7 @@ struct TransitionAuditView: View {
                         .foregroundStyle(.white)
                     Text("Sempre que o Automix executar uma transição entre duas faixas, todos os parâmetros usados aparecem aqui para você auditar e ajustar como prefere na próxima vez.")
                         .font(.subheadline)
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 28)
                 }
@@ -102,6 +105,14 @@ struct TransitionAuditView: View {
                             TransitionHistoryCard(entry: entry, savedOverride: savedOverride)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                                player.markTransitionPerfect(entry)
+                            } label: {
+                                Label("Marcar como Perfeita", systemImage: "star.fill")
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -126,7 +137,7 @@ struct TransitionAuditView: View {
                         .foregroundStyle(.white)
                     Text("Selecione uma transição no Histórico e salve os ajustes desejados. Quando esse par tocar novamente, o Automix aplicará sua preferência automaticamente.")
                         .font(.subheadline)
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 28)
                 }
@@ -157,6 +168,7 @@ struct TransitionAuditView: View {
 private struct TransitionHistoryCard: View {
     let entry: TransitionAuditEntry
     let savedOverride: TransitionOverride?
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -180,7 +192,7 @@ private struct TransitionHistoryCard: View {
 
                     Text("\(entry.fromArtist) → \(entry.toArtist)")
                         .font(.caption)
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .lineLimit(1)
 
                     HStack(spacing: 6) {
@@ -222,13 +234,13 @@ private struct TransitionHistoryCard: View {
             }
         }
         .padding(12)
-        .background(DarkSheetTheme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(theme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .strokeBorder(
                     savedOverride?.hasParameterCustomizations == true
-                        ? Color(red: 0.16, green: 0.62, blue: 1.0).opacity(0.35)
-                        : DarkSheetTheme.cardStroke,
+                        ? Color(red: 0.16, green: 0.62, blue: 1.0).opacity(theme.isOLED ? 0.50 : 0.35)
+                        : theme.cardStroke,
                     lineWidth: 0.8
                 )
         )
@@ -244,6 +256,7 @@ private struct TransitionHistoryCard: View {
 
 private struct TransitionOverrideCard: View {
     let item: TransitionOverride
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -266,7 +279,7 @@ private struct TransitionOverrideCard: View {
                     }
                     Text("\(item.fromArtist) → \(item.toArtist)")
                         .font(.caption)
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .lineLimit(1)
                 }
 
@@ -298,10 +311,10 @@ private struct TransitionOverrideCard: View {
             }
         }
         .padding(12)
-        .background(DarkSheetTheme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(theme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(DarkSheetTheme.cardStroke, lineWidth: 0.7)
+                .strokeBorder(theme.cardStroke, lineWidth: theme.cardStrokeWidth)
         )
     }
 }
@@ -309,8 +322,10 @@ private struct TransitionOverrideCard: View {
 // MARK: - Tela de Detalhe, Julgamento e Ajuste da Próxima Transição
 
 struct TransitionAuditDetailView: View {
+    @Environment(TrackAnalysisStore.self) private var analysisStore
     @Environment(TransitionAuditStore.self) private var auditStore
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
 
     let entry: TransitionAuditEntry?
@@ -327,6 +342,7 @@ struct TransitionAuditDetailView: View {
     @State private var note: String = ""
     @State private var didLoadInitialState = false
     @State private var showSavedBanner = false
+    @State private var bannerText = "Preferência salva para a próxima mixagem"
 
     init(entry: TransitionAuditEntry) {
         self.entry = entry
@@ -354,37 +370,53 @@ struct TransitionAuditDetailView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 18) {
-                pairHeaderCard
-
                 if let entry {
+                    studioSection(entry)
+                    perfectCard(entry)
+                    verdictCard
+                    nextTimeRecipeCard(includePickers: false)
                     executedParametersCard(entry)
+                } else {
+                    pairHeaderCard
+                    verdictCard
+                    nextTimeRecipeCard(includePickers: true)
                 }
-
-                verdictCard
-                nextTimeRecipeCard
                 actionsSection
             }
             .padding(.horizontal, 16)
             .padding(.top, 10)
             .padding(.bottom, 32)
         }
-        .background(DarkSheetTheme.background.ignoresSafeArea())
+        .background(theme.sheetBackground.ignoresSafeArea())
+        .themedNavigationSurface(theme)
         .navigationTitle("Auditar Transição")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: loadInitialValuesIfNeeded)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Salvar") { saveCurrentRecipe() }
+                    .font(.subheadline.weight(.semibold))
+            }
+        }
         .overlay(alignment: .bottom) {
             if showSavedBanner {
                 HStack(spacing: 8) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(Color(red: 0.14, green: 0.86, blue: 0.46))
-                    Text("Preferência salva para a próxima mixagem")
+                    Text(bannerText)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.white)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.7))
+                .background {
+                    if theme.isOLED {
+                        Capsule().fill(Color.black)
+                    } else {
+                        Capsule().fill(.ultraThinMaterial)
+                    }
+                }
+                .overlay(Capsule().strokeBorder(Color.white.opacity(theme.isOLED ? 0.24 : 0.14), lineWidth: 0.8))
                 .padding(.bottom, 18)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -406,7 +438,7 @@ struct TransitionAuditDetailView: View {
                         .multilineTextAlignment(.center)
                     Text(fromArtist)
                         .font(.caption2)
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
@@ -435,7 +467,7 @@ struct TransitionAuditDetailView: View {
                         .multilineTextAlignment(.center)
                     Text(toArtist)
                         .font(.caption2)
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
@@ -496,12 +528,12 @@ struct TransitionAuditDetailView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(
-                            isSelected ? accent.opacity(0.28) : Color.white.opacity(0.03),
+                            isSelected ? accent.opacity(theme.isOLED ? 0.22 : 0.28) : (theme.isOLED ? Color.black : Color.white.opacity(0.03)),
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous)
                         )
                         .overlay(
                             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(isSelected ? accent : Color.white.opacity(0.08), lineWidth: isSelected ? 1.2 : 0.6)
+                                .strokeBorder(isSelected ? accent : theme.cardStroke, lineWidth: isSelected ? 1.2 : 0.7)
                         )
                     }
                     .buttonStyle(.plain)
@@ -511,7 +543,7 @@ struct TransitionAuditDetailView: View {
         }
     }
 
-    private var nextTimeRecipeCard: some View {
+    private func nextTimeRecipeCard(includePickers: Bool) -> some View {
         let previewOutA: String? = entry.map { e in
             let barSec = 4.0 * 60.0 / max(e.bpmA, 65.0)
             let shifted = max(0.0, e.mixStartSecA + Double(mixStartOffsetBars) * barSec)
@@ -527,41 +559,51 @@ struct TransitionAuditDetailView: View {
             "Como aplicar na próxima vez (A → B)",
             footer: "Deixe em \"Automático\" o que quiser manter no padrão do algoritmo. Tudo o que você alterar aqui terá prioridade máxima quando essas faixas voltarem a se encontrar."
         ) {
-            DarkMenuPickerRow(
-                title: "Duração",
-                selection: $durationChoice,
-                valueLabel: durationChoice.title,
-                options: AutomixDurationChoice.allCases.map { ($0, $0.title) }
-            )
-            DarkCardDivider()
-            DarkMenuPickerRow(
-                title: "Curva de Volume",
-                selection: $volumeCurve,
-                valueLabel: volumeCurve.title,
-                options: AutomixVolumeCurve.allCases.map { ($0, $0.title) }
-            )
-            DarkCardDivider()
-            DarkMenuPickerRow(
-                title: "Estilo de EQ",
-                selection: $eqStyle,
-                valueLabel: eqStyle.title,
-                options: AutomixEQStyle.allCases.map { ($0, $0.title) }
-            )
-            DarkCardDivider()
-            DarkMenuPickerRow(
-                title: "Filtro Adicional",
-                selection: $filterStyle,
-                valueLabel: filterStyle.title,
-                options: AutomixFilterStyle.allCases.map { ($0, $0.title) }
-            )
-            DarkCardDivider()
-            DarkMenuPickerRow(
-                title: "Reverb na Saída",
-                selection: $reverbChoice,
-                valueLabel: reverbChoice.title,
-                options: TransitionReverbChoice.allCases.map { ($0, $0.title) }
-            )
-            DarkCardDivider()
+            if includePickers {
+                TransitionPreviewChart(
+                    bars: durationChoice != .auto ? durationChoice.rawValue : (entry?.bars ?? 8),
+                    volume: volumeCurve != .auto ? volumeCurve : (entry?.volumeCurveEnum ?? .overlap),
+                    eq: eqStyle != .auto ? eqStyle : (entry?.eqStyleEnum ?? .centerBassSwap),
+                    filter: filterStyle != .auto ? filterStyle : (entry?.filterStyleEnum ?? .hpInHpOut),
+                    cutDb: min(entry?.bassCutDb ?? -24, -20)
+                )
+                DarkCardDivider()
+                DarkMenuPickerRow(
+                    title: "Duração",
+                    selection: $durationChoice,
+                    valueLabel: durationChoice.title,
+                    options: AutomixDurationChoice.allCases.map { ($0, $0.title) }
+                )
+                DarkCardDivider()
+                DarkMenuPickerRow(
+                    title: "Curva de Volume",
+                    selection: $volumeCurve,
+                    valueLabel: volumeCurve.title,
+                    options: AutomixVolumeCurve.allCases.map { ($0, $0.title) }
+                )
+                DarkCardDivider()
+                DarkMenuPickerRow(
+                    title: "Estilo de EQ",
+                    selection: $eqStyle,
+                    valueLabel: eqStyle.title,
+                    options: AutomixEQStyle.allCases.map { ($0, $0.title) }
+                )
+                DarkCardDivider()
+                DarkMenuPickerRow(
+                    title: "Filtro Adicional",
+                    selection: $filterStyle,
+                    valueLabel: filterStyle.title,
+                    options: AutomixFilterStyle.allCases.map { ($0, $0.title) }
+                )
+                DarkCardDivider()
+                DarkMenuPickerRow(
+                    title: "Reverb na Saída",
+                    selection: $reverbChoice,
+                    valueLabel: reverbChoice.title,
+                    options: TransitionReverbChoice.allCases.map { ($0, $0.title) }
+                )
+                DarkCardDivider()
+            }
             BarOffsetRow(
                 title: "Ponto de Saída (Faixa A)",
                 subtitle: previewOutA.map { "Novo ponto estimado: \($0)" },
@@ -577,7 +619,7 @@ struct TransitionAuditDetailView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Observação (opcional)")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(DarkSheetTheme.secondaryText)
+                    .foregroundStyle(theme.secondaryText)
                 TextField("Ex: Grave embolou no refrão, antecipar saída...", text: $note, axis: .vertical)
                     .font(.subheadline)
                     .foregroundStyle(.white)
@@ -618,10 +660,10 @@ struct TransitionAuditDetailView: View {
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 13)
-                    .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(theme.isOLED ? Color.black : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                            .strokeBorder(Color.white.opacity(theme.isOLED ? 0.22 : 0.14), lineWidth: 0.85)
                     )
                 }
                 .buttonStyle(.plain)
@@ -646,6 +688,126 @@ struct TransitionAuditDetailView: View {
                 .buttonStyle(.plain)
             }
         }
+    }
+
+    // MARK: - Estúdio (estilo Spotify)
+
+    private func studioSection(_ entry: TransitionAuditEntry) -> some View {
+        let effBars = durationChoice != .auto ? durationChoice.rawValue : entry.bars
+        let effVolume = volumeCurve != .auto ? volumeCurve : entry.volumeCurveEnum
+        let effEQ = eqStyle != .auto ? eqStyle : entry.eqStyleEnum
+        let effFilter = filterStyle != .auto ? filterStyle : entry.filterStyleEnum
+        return VStack(spacing: 16) {
+            StudioTrackRow(
+                coverArt: entry.fromCoverArt, title: entry.fromTitle, artist: entry.fromArtist,
+                bpm: entry.bpmA, camelot: analysisStore.metadata(for: entry.fromSongId)?.camelot,
+                duration: entry.fromSong?.duration
+            )
+            TransitionStudioCanvas(
+                entry: entry,
+                bars: effBars,
+                volume: effVolume,
+                eq: effEQ,
+                filter: effFilter,
+                cutDb: min(entry.bassCutDb, -20),
+                durationChoice: durationChoice,
+                onChooseDuration: { durationChoice = $0 },
+                // A prévia toca a receita salva: salva o que está na tela e abre a transição no ponto da mixagem
+                onPlay: (fromSong != nil && toSong != nil) ? {
+                    saveCurrentRecipe(banner: "Receita salva — tocando a transição")
+                    if let a = fromSong, let b = toSong { player.auditionTransition(from: a, to: b) }
+                } : nil
+            )
+            StudioTrackRow(
+                coverArt: entry.toCoverArt, title: entry.toTitle, artist: entry.toArtist,
+                bpm: entry.bpmB, camelot: analysisStore.metadata(for: entry.toSongId)?.camelot,
+                duration: entry.toSong?.duration
+            )
+            StudioPresetBar(volume: volumeCurve, eq: eqStyle, filter: filterStyle) { preset in
+                volumeCurve = preset.volume
+                eqStyle = preset.eq
+                filterStyle = preset.filter
+            }
+            .padding(.top, 4)
+            VStack(spacing: 0) {
+                StudioParamRow(
+                    color: Color(red: 0.36, green: 0.72, blue: 0.95), title: "Volume",
+                    selection: $volumeCurve, valueLabel: volumeCurve == .auto ? effVolume.title : volumeCurve.title,
+                    options: AutomixVolumeCurve.allCases.map { ($0, $0.title) }
+                )
+                StudioParamRow(
+                    color: Color(red: 1.0, green: 0.80, blue: 0.22), title: "EQ",
+                    selection: $eqStyle, valueLabel: eqStyle == .auto ? effEQ.title : eqStyle.title,
+                    options: AutomixEQStyle.allCases.map { ($0, $0.title) }
+                )
+                StudioParamRow(
+                    color: Color(red: 0.90, green: 0.56, blue: 0.92), title: "Filtrar",
+                    selection: $filterStyle, valueLabel: filterStyle == .auto ? effFilter.title : filterStyle.title,
+                    options: AutomixFilterStyle.allCases.map { ($0, $0.title) }
+                )
+                StudioParamRow(
+                    color: Color.white.opacity(0.8), title: "Efeitos",
+                    selection: $reverbChoice, valueLabel: reverbChoice.title,
+                    options: TransitionReverbChoice.allCases.map { ($0, $0.title) }
+                )
+            }
+            .padding(.horizontal, 4)
+        }
+    }
+
+    // MARK: - Perfeita (aprendizado)
+
+    private func perfectCard(_ entry: TransitionAuditEntry) -> some View {
+        let green = Color(red: 0.14, green: 0.84, blue: 0.46)
+        let alreadyPerfect = existingOverride?.verdict == .approved
+        // Aviso quando o que tocou tinha filtro (abafa a entrada/saída): será repetido se for marcado assim
+        let filterWarning: String? = entry.filterStyleEnum == .none
+            ? nil
+            : "Esta transição tocou com filtro (\(entry.filterStyleEnum.title)). Se não quiser repetir o filtro, escolha \"Sem filtro adicional\" em Filtro Adicional, mais abaixo, antes de marcar."
+        return VStack(alignment: .leading, spacing: 10) {
+            Button(action: markPerfect) {
+                HStack(spacing: 8) {
+                    Image(systemName: alreadyPerfect ? "star.circle.fill" : "star.fill")
+                    Text(alreadyPerfect ? "Perfeita — atualizar com estes ajustes" : "Marcar como Perfeita e aprender")
+                        .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(green)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(theme.isOLED ? Color.black : green.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(green.opacity(0.55), lineWidth: 0.9))
+            }
+            .buttonStyle(.plain)
+            Text("Trava exatamente o que tocou (duração, volume, EQ, filtro e reverb) para este par e ensina o servidor a repetir a receita em pares parecidos.")
+                .font(.caption)
+                .foregroundStyle(theme.secondaryText)
+            if let filterWarning {
+                Text(filterWarning)
+                    .font(.caption)
+                    .foregroundStyle(Color(red: 1.0, green: 0.72, blue: 0.3))
+            }
+        }
+    }
+
+    private func markPerfect() {
+        guard let entry else { return }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        verdict = .approved
+        if durationChoice == .auto { durationChoice = AutomixDurationChoice(rawValue: entry.bars) ?? .auto }
+        if volumeCurve == .auto { volumeCurve = entry.volumeCurveEnum }
+        if eqStyle == .auto { eqStyle = entry.eqStyleEnum }
+        if filterStyle == .auto { filterStyle = entry.filterStyleEnum }
+        if reverbChoice == .auto { reverbChoice = entry.reverbTail ? .on : .off }
+        saveCurrentRecipe(banner: "Perfeita! O Automix vai aprender com esta transição")
+        player.sendTransitionFeedback(
+            entry: entry,
+            verdict: .approved,
+            bars: durationChoice != .auto ? durationChoice.rawValue : entry.bars,
+            volume: volumeCurve,
+            eq: eqStyle,
+            filter: filterStyle,
+            reverb: reverbChoice == .on
+        )
     }
 
     // MARK: - Helpers
@@ -689,7 +851,8 @@ struct TransitionAuditDetailView: View {
         note = ""
     }
 
-    private func saveCurrentRecipe() {
+    private func saveCurrentRecipe(banner: String = "Preferência salva para a próxima mixagem") {
+        bannerText = banner
         let model = TransitionOverride(
             pairKey: pairKey,
             fromSongId: fromSongId,
@@ -742,6 +905,7 @@ private struct BarOffsetRow: View {
     let title: String
     let subtitle: String?
     @Binding var bars: Int
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         HStack(spacing: 12) {
@@ -752,7 +916,7 @@ private struct BarOffsetRow: View {
                 if let subtitle {
                     Text(subtitle)
                         .font(.caption2.monospacedDigit())
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                 }
             }
 
@@ -766,14 +930,18 @@ private struct BarOffsetRow: View {
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 30, height: 28)
-                        .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(theme.isOLED ? Color.black : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(theme.secondaryButtonStroke, lineWidth: theme.isOLED ? 0.8 : 0)
+                        )
                 }
                 .buttonStyle(.plain)
                 .disabled(bars <= -16)
 
                 Text(offsetLabel)
                     .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(bars == 0 ? DarkSheetTheme.secondaryText : Color(red: 0.22, green: 0.66, blue: 1.0))
+                    .foregroundStyle(bars == 0 ? theme.secondaryText : Color(red: 0.22, green: 0.66, blue: 1.0))
                     .frame(minWidth: 58)
 
                 Button {
@@ -783,7 +951,11 @@ private struct BarOffsetRow: View {
                         .font(.system(size: 12, weight: .bold))
                         .foregroundStyle(.white)
                         .frame(width: 30, height: 28)
-                        .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(theme.isOLED ? Color.black : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .strokeBorder(theme.secondaryButtonStroke, lineWidth: theme.isOLED ? 0.8 : 0)
+                        )
                 }
                 .buttonStyle(.plain)
                 .disabled(bars >= 16)
@@ -802,6 +974,7 @@ private struct BarOffsetRow: View {
 private struct DualMiniCovers: View {
     let coverA: String?
     let coverB: String?
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
@@ -812,7 +985,7 @@ private struct DualMiniCovers: View {
                 .frame(width: 36, height: 36)
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(DarkSheetTheme.background, lineWidth: 1.5)
+                        .strokeBorder(theme.sheetBackground, lineWidth: 1.5)
                 )
                 .offset(x: 7, y: 5)
         }
@@ -863,5 +1036,111 @@ private enum AuditFormat {
     static func mmss(_ seconds: Double) -> String {
         let clamped = max(0, Int(seconds.rounded()))
         return String(format: "%d:%02d", clamped / 60, clamped % 60)
+    }
+}
+
+
+/// Prévia visual da receita escolhida: volume, graves e filtros de A (verde) e B (âmbar) ao longo da transição.
+/// Atualiza ao trocar qualquer opção; "Automático" usa o que o algoritmo aplicou nessa transição.
+private struct TransitionPreviewChart: View {
+    let bars: Int
+    let volume: AutomixVolumeCurve
+    let eq: AutomixEQStyle
+    let filter: AutomixFilterStyle
+    let cutDb: Float
+
+    private let green = Color(red: 0.12, green: 0.88, blue: 0.42)
+    private let amber = Color(red: 1.0, green: 0.62, blue: 0.12)
+    private let samples = 160
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("Prévia da transição").font(.caption.weight(.semibold)).foregroundStyle(.white.opacity(0.85))
+                Spacer()
+                legend("A", green)
+                legend("B", amber)
+            }
+            Canvas { ctx, size in draw(ctx, size) }
+                .frame(height: 168)
+            HStack {
+                Text("Entrada de B")
+                Spacer()
+                Text("\(bars) compassos")
+                Spacer()
+                Text("Fim")
+            }
+            .font(.system(size: 9, weight: .medium))
+            .foregroundStyle(.white.opacity(0.45))
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private func legend(_ text: String, _ color: Color) -> some View {
+        HStack(spacing: 4) {
+            Capsule().fill(color).frame(width: 12, height: 3)
+            Text(text).font(.system(size: 10, weight: .bold)).foregroundStyle(.white.opacity(0.7))
+        }
+    }
+
+    private func draw(_ ctx: GraphicsContext, _ size: CGSize) {
+        let gap: CGFloat = 8
+        let laneH = (size.height - gap * 2) / 3
+        let titles = ["Volume", "Graves", "Filtros"]
+        for lane in 0..<3 {
+            let top = CGFloat(lane) * (laneH + gap)
+            let rect = CGRect(x: 0, y: top, width: size.width, height: laneH)
+            ctx.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(.white.opacity(0.05)))
+            // Linhas de compasso
+            if bars <= 16 {
+                var grid = Path()
+                for b in 1..<bars {
+                    let x = size.width * CGFloat(b) / CGFloat(bars)
+                    grid.move(to: CGPoint(x: x, y: top)); grid.addLine(to: CGPoint(x: x, y: top + laneH))
+                }
+                ctx.stroke(grid, with: .color(.white.opacity(0.06)), lineWidth: 0.5)
+            }
+            ctx.draw(Text(titles[lane]).font(.system(size: 9, weight: .semibold)).foregroundColor(.white.opacity(0.4)),
+                     at: CGPoint(x: 6, y: top + 8), anchor: .leading)
+        }
+
+        func line(_ lane: Int, _ value: (Float) -> Float?, _ color: Color, dash: [CGFloat] = []) {
+            let top = CGFloat(lane) * (laneH + gap)
+            var path = Path()
+            var started = false
+            for i in 0...samples {
+                let p = Float(i) / Float(samples)
+                guard let v = value(p) else { started = false; continue }
+                let pt = CGPoint(x: size.width * CGFloat(p), y: top + 3 + (laneH - 6) * CGFloat(1 - min(max(v, 0), 1)))
+                if started { path.addLine(to: pt) } else { path.move(to: pt); started = true }
+            }
+            ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: dash))
+        }
+
+        // Volume
+        line(0, { TransitionShapes.volumes(progress: $0, curve: volume, bars: bars).a }, green)
+        line(0, { TransitionShapes.volumes(progress: $0, curve: volume, bars: bars).b }, amber)
+
+        // Graves: 0 dB no topo, corte máximo embaixo
+        let cut = min(cutDb, -1)
+        line(1, { 1 - TransitionShapes.bassGains(progress: $0, style: eq, cutDb: cut).out / cut }, green)
+        line(1, { 1 - TransitionShapes.bassGains(progress: $0, style: eq, cutDb: cut).inc / cut }, amber)
+
+        // Filtros: frequência em escala logarítmica de 20 Hz (embaixo) a 20 kHz (em cima)
+        func norm(_ f: Float?) -> Float? { f.map { log10($0 / 20) / 3 } }
+        let anyFilter = (0...samples).contains { i in
+            let f = TransitionShapes.filters(progress: Float(i) / Float(samples), style: filter)
+            return f.outHP != nil || f.outLP != nil || f.inHP != nil || f.inLP != nil
+        }
+        if anyFilter {
+            line(2, { norm(TransitionShapes.filters(progress: $0, style: filter).outHP) }, green)
+            line(2, { norm(TransitionShapes.filters(progress: $0, style: filter).outLP) }, green, dash: [4, 3])
+            line(2, { norm(TransitionShapes.filters(progress: $0, style: filter).inHP) }, amber)
+            line(2, { norm(TransitionShapes.filters(progress: $0, style: filter).inLP) }, amber, dash: [4, 3])
+        } else {
+            ctx.draw(Text("sem filtro").font(.system(size: 10)).foregroundColor(.white.opacity(0.35)),
+                     at: CGPoint(x: size.width / 2, y: 2 * (laneH + gap) + laneH / 2))
+        }
     }
 }

@@ -262,6 +262,34 @@ final class TransitionAuditStore {
         saveToDisk()
     }
 
+    /// Receita "perfeita": trava exatamente o que tocou nesta transição (duração, curva, EQ, filtro e reverb) para o par.
+    func perfectOverride(for entry: TransitionAuditEntry) -> TransitionOverride {
+        let existing = override(from: entry.fromSongId, to: entry.toSongId)
+        return TransitionOverride(
+            pairKey: entry.pairKey,
+            fromSongId: entry.fromSongId,
+            toSongId: entry.toSongId,
+            fromTitle: entry.fromTitle,
+            fromArtist: entry.fromArtist,
+            fromCoverArt: entry.fromCoverArt,
+            toTitle: entry.toTitle,
+            toArtist: entry.toArtist,
+            toCoverArt: entry.toCoverArt,
+            fromSong: entry.fromSong,
+            toSong: entry.toSong,
+            verdict: .approved,
+            durationChoice: AutomixDurationChoice(rawValue: entry.bars) ?? .auto,
+            volumeCurve: entry.volumeCurveEnum,
+            eqStyle: entry.eqStyleEnum,
+            filterStyle: entry.filterStyleEnum,
+            reverbChoice: entry.reverbTail ? .on : .off,
+            mixStartOffsetBars: 0,
+            entryOffsetBars: 0,
+            note: existing?.note ?? "",
+            updatedAt: Date()
+        )
+    }
+
     func saveOverride(_ override: TransitionOverride, entryId: UUID? = nil) {
         var updated = override
         updated.updatedAt = Date()

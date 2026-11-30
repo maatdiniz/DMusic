@@ -58,12 +58,18 @@ struct GenreCoverTile: View {
     var width: CGFloat = 132
     var onPlay: () -> Void
     var onAutomix: () -> Void
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(white: 0.15), Color(white: 0.05)], startPoint: .top, endPoint: .bottom))
+                if theme.isOLED {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.black)
+                } else {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(white: 0.15), Color(white: 0.05)], startPoint: .top, endPoint: .bottom))
+                }
                 VStack(spacing: 0) {
                     DMusicMark(color: family.tint)
                         .frame(width: width * 0.60, height: width * 0.60)
@@ -79,7 +85,7 @@ struct GenreCoverTile: View {
             .frame(width: width, height: width)
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(family.tint.opacity(0.28), lineWidth: 1)
+                    .strokeBorder(family.tint.opacity(theme.isOLED ? 0.45 : 0.28), lineWidth: 1)
             )
             VStack(alignment: .leading, spacing: 1) {
                 Text(family.rawValue).font(.footnote.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
@@ -95,7 +101,10 @@ struct GenreCoverTile: View {
                 .font(.system(size: 12, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 40, height: 26)
-                .background(Color.white.opacity(0.14), in: Capsule())
+                .background(theme.isOLED ? Color.black : Color.white.opacity(0.14), in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(theme.isOLED ? Color.white.opacity(0.24) : Color.clear, lineWidth: 0.75)
+                )
         }
         .buttonStyle(.borderless)
     }
@@ -104,12 +113,18 @@ struct GenreCoverTile: View {
 /// Última capa da fileira: leva à biblioteca com todos os gêneros.
 struct GenreAllCoverTile: View {
     var width: CGFloat = 132
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(white: 0.15), Color(white: 0.05)], startPoint: .top, endPoint: .bottom))
+                if theme.isOLED {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.black)
+                } else {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(white: 0.15), Color(white: 0.05)], startPoint: .top, endPoint: .bottom))
+                }
                 LazyVGrid(columns: Array(repeating: GridItem(.fixed(width * 0.27), spacing: 6), count: 3), spacing: 6) {
                     ForEach(Array(GenreFamily.allCases.prefix(9))) { fam in
                         DMusicMark(color: fam.tint).frame(width: width * 0.27, height: width * 0.27)
@@ -117,6 +132,10 @@ struct GenreAllCoverTile: View {
                 }
             }
             .frame(width: width, height: width)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(theme.isOLED ? Color.white.opacity(0.18) : Color.clear, lineWidth: 1)
+            )
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
                     Text("Todos os gêneros").font(.footnote.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)

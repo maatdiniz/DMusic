@@ -5,6 +5,7 @@ struct GenreCoversView: View {
     let genres: [GenreInfo]
     let library: GenreLibrary
     let onStart: (GenreFamily, Bool) -> Void
+    @Environment(\.appTheme) private var theme
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
 
@@ -31,11 +32,12 @@ struct GenreCoversView: View {
                 Label("Ajustar tags de gênero", systemImage: "slider.horizontal.3")
                     .font(.subheadline.weight(.semibold))
                     .padding(.vertical, 10).padding(.horizontal, 16)
-                    .background(Color.white.opacity(0.08), in: Capsule())
+                    .themedCapsuleControl(theme)
             }
             .buttonStyle(.plain)
             .padding(.bottom, 12)
         }
+        .themedNavigationSurface(theme)
         .navigationTitle("Gêneros")
         .navigationBarTitleDisplayMode(.inline)
         .playerBottomSpace()

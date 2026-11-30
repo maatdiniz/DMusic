@@ -2,8 +2,7 @@ import SwiftUI
 
 struct MiniPlayerView: View {
     @Environment(AudioPlayerManager.self) private var player
-
-    private let cardFill = Color(red: 0.095, green: 0.10, blue: 0.118)
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         if let song = player.currentSong {
@@ -52,11 +51,11 @@ struct MiniPlayerView: View {
                 .frame(height: 2)
             }
             .buttonStyle(.plain)
-            .background(cardFill)
+            .background(theme.miniPlayerFill)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.7)
+                    .strokeBorder(theme.miniPlayerStroke, lineWidth: theme.miniPlayerStrokeWidth)
             )
             .padding(.horizontal, 10)
             .padding(.bottom, 6)

@@ -3,12 +3,11 @@ import SwiftUI
 struct QueueView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(TrackAnalysisStore.self) private var analysisStore
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     @State private var djMenu: ActionMenuRequest?
+    @AppStorage("nerd_mode") private var nerdMode = false
     @State private var showAutomixStudio = false
-
-    private let bgColor = Color(red: 0.055, green: 0.058, blue: 0.068)
-    private let cardColor = Color.white.opacity(0.06)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,7 +39,7 @@ struct QueueView: View {
                             .buttonStyle(.plain)
                             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
                             .listRowBackground(Color.clear)
-                            .listRowSeparatorTint(Color.white.opacity(0.07))
+                            .listRowSeparatorTint(theme.divider)
                         }
                         .onDelete { offsets in
                             let items = player.upcoming
@@ -66,7 +65,10 @@ struct QueueView: View {
                                     .foregroundStyle(Color.white.opacity(0.75))
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
-                                    .background(Color.white.opacity(0.09), in: Capsule())
+                                    .background(theme.isOLED ? Color.black : Color.white.opacity(0.09), in: Capsule())
+                                    .overlay(
+                                        Capsule().strokeBorder(theme.secondaryButtonStroke, lineWidth: theme.isOLED ? 0.75 : 0)
+                                    )
                             }
                             .buttonStyle(.plain)
                         }
@@ -77,7 +79,8 @@ struct QueueView: View {
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
         }
-        .background(bgColor.ignoresSafeArea())
+        .background(theme.sheetBackground.ignoresSafeArea())
+        .themedSheetBackground(theme, alwaysCustom: true)
         .preferredColorScheme(.dark)
         .actionMenuSheet($djMenu)
         .sheet(isPresented: $showAutomixStudio) {
@@ -135,8 +138,14 @@ struct QueueView: View {
             .background(
                 player.automixEnabled
                     ? Color(red: 0.04, green: 0.52, blue: 1.0).opacity(0.88)
-                    : Color.white.opacity(0.09),
+                    : (theme.isOLED ? Color.black : Color.white.opacity(0.09)),
                 in: Capsule()
+            )
+            .overlay(
+                Capsule().strokeBorder(
+                    !player.automixEnabled && theme.isOLED ? theme.secondaryButtonStroke : Color.clear,
+                    lineWidth: 0.8
+                )
             )
             .contentShape(Capsule())
             .onTapGesture {
@@ -147,12 +156,22 @@ struct QueueView: View {
                 showAutomixStudio = true
             }
 
+            // Discreto de propósito: liga o modo nerd (estatísticas por cima da capa ou do espectrograma)
+            Button { nerdMode.toggle() } label: {
+                Image(systemName: "chart.xyaxis.line")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(nerdMode ? Color(red: 0.30, green: 0.95, blue: 0.55) : Color.white.opacity(0.28))
+                    .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(nerdMode ? "Desligar modo nerd" : "Ligar modo nerd")
+
             Button { dismiss() } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(Color.white.opacity(0.85))
                     .frame(width: 30, height: 30)
-                    .background(Color.white.opacity(0.10), in: Circle())
+                    .themedCircleControl(theme)
             }
             .buttonStyle(.plain)
         }
@@ -200,10 +219,10 @@ struct QueueView: View {
                 .foregroundStyle(Color(red: 0.12, green: 0.88, blue: 0.42))
         }
         .padding(10)
-        .background(cardColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(theme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7)
+                .strokeBorder(theme.cardStroke, lineWidth: theme.cardStrokeWidth)
         )
     }
 
@@ -261,6 +280,10 @@ struct QueueView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 28)
-        .background(cardColor, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(theme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(theme.isOLED ? theme.cardStroke : Color.clear, lineWidth: theme.cardStrokeWidth)
+        )
     }
 }

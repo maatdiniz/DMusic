@@ -4,6 +4,7 @@ import SwiftUI
 /// Mantém o logo exatamente na mesma coordenada central da `UILaunchScreen` para eliminar
 /// qualquer salto visual enquanto o estado inicial e os álbuns da Home são carregados.
 struct SplashView: View {
+    @Environment(\.appTheme) private var theme
     @State private var appeared = false
 
     private let accent = Color(red: 0.04, green: 0.52, blue: 1.0)
@@ -12,16 +13,18 @@ struct SplashView: View {
         ZStack {
             Color.black
 
-            RadialGradient(
-                colors: [
-                    accent.opacity(appeared ? 0.18 : 0.0),
-                    Color.clear
-                ],
-                center: .center,
-                startRadius: 12,
-                endRadius: 170
-            )
-            .frame(width: 340, height: 340)
+            if theme.showSplashGlow {
+                RadialGradient(
+                    colors: [
+                        accent.opacity(appeared ? 0.18 : 0.0),
+                        Color.clear
+                    ],
+                    center: .center,
+                    startRadius: 12,
+                    endRadius: 170
+                )
+                .frame(width: 340, height: 340)
+            }
 
             Image("LaunchLogo")
                 .resizable()
@@ -35,7 +38,7 @@ struct SplashView: View {
                     .foregroundStyle(.white)
                     .tracking(0.3)
 
-                Text("Hi-Res • Automix")
+                Text(theme.isOLED ? "Hi-Res • Automix • OLED player" : "Hi-Res • Automix")
                     .font(.system(size: 12, weight: .medium, design: .rounded))
                     .foregroundStyle(.white.opacity(0.45))
                     .tracking(0.8)

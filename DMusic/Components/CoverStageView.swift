@@ -52,6 +52,10 @@ struct CoverStageView: View {
     @State private var haloChangedAt = Date.distantPast
     @State private var settleTask: Task<Void, Never>?
     @State private var coverDragX: CGFloat = 0
+    /// Troca de faixa por deslize em andamento: ignora novos gestos até a capa nova entrar.
+    @State private var coverSwiping = false
+    @State private var coverRevealPending = false
+    @State private var coverHidden = false
 
     var body: some View {
         Color.clear
@@ -90,6 +94,11 @@ struct CoverStageView: View {
                 }
             }
             .onChange(of: stageMode) { oldMode, newMode in
+                // Se o modo mudou no meio de um deslize, a capa volta ao normal (nunca fica escondida)
+                coverSwiping = false
+                coverRevealPending = false
+                coverHidden = false
+                coverDragX = 0
                 let now = Date()
                 settleTask?.cancel()
                 settleTask = nil
@@ -216,31 +225,65 @@ struct CoverStageView: View {
 
     // Capa normal, com deslizar para trocar de faixa
     private func idleStage(S: CGFloat) -> some View {
-        CoverFaceView(coverArt: currentCoverArt, side: S)
+        let pull = min(abs(coverDragX) / max(S, 1), 1)
+        return CoverFaceView(coverArt: currentCoverArt, side: S)
             .frame(width: S, height: S)
+            .scaleEffect(1 - pull * 0.05)
+            .opacity(coverHidden ? 0 : 1 - pull * 0.45)
             .offset(x: coverDragX)
             .gesture(
-                DragGesture(minimumDistance: 18)
+                DragGesture(minimumDistance: 12)
                     .onChanged { v in
-                        if abs(v.translation.width) > abs(v.translation.height) {
-                            coverDragX = v.translation.width * 0.75
-                        }
+                        guard !coverSwiping, abs(v.translation.width) > abs(v.translation.height) * 1.1 else { return }
+                        coverDragX = v.translation.width
                     }
                     .onEnded { v in
+                        guard !coverSwiping else { return }
                         let dx = v.translation.width
-                        if dx < -65 {
-                            withAnimation(.easeOut(duration: 0.18)) { coverDragX = -S * 0.6 }
-                            onSwipeNext()
-                            withAnimation(.spring(duration: 0.32)) { coverDragX = 0 }
-                        } else if dx > 65 {
-                            withAnimation(.easeOut(duration: 0.18)) { coverDragX = S * 0.6 }
-                            onSwipePrevious()
-                            withAnimation(.spring(duration: 0.32)) { coverDragX = 0 }
-                        } else {
-                            withAnimation(.spring(duration: 0.32)) { coverDragX = 0 }
+                        let projected = v.predictedEndTranslation.width
+                        let committed = abs(dx) > abs(v.translation.height) * 1.1 && (abs(dx) > 70 || abs(projected) > 200)
+                        guard committed else {
+                            withAnimation(.spring(duration: 0.3, bounce: 0.2)) { coverDragX = 0 }
+                            return
                         }
+                        swipeCover(forward: dx < 0, side: S)
                     }
             )
+            .onChange(of: currentCoverArt) { _, _ in
+                // A faixa nova já carregou a capa: a capa entra pelo lado oposto
+                if coverRevealPending { revealCover(forward: coverDragX < 0, side: S) }
+            }
+    }
+
+    /// A capa sai pelo lado do deslize; só depois que ela saiu a faixa é trocada (a troca é pesada e, feita antes,
+    /// travava a animação). A capa nova entra pelo lado oposto assim que chega, ou após uma espera curta.
+    private func swipeCover(forward: Bool, side S: CGFloat) {
+        coverSwiping = true
+        let exit = (forward ? -1 : 1) * S * 0.9
+        withAnimation(.easeOut(duration: 0.14)) {
+            coverDragX = exit
+            coverHidden = true
+        } completion: {
+            coverRevealPending = true
+            if forward { onSwipeNext() } else { onSwipePrevious() }
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(280))
+                if coverRevealPending { revealCover(forward: forward, side: S) }
+            }
+        }
+    }
+
+    private func revealCover(forward: Bool, side S: CGFloat) {
+        coverRevealPending = false
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { coverDragX = (forward ? 1 : -1) * S * 0.6 }
+        withAnimation(.spring(duration: 0.36, bounce: 0.14)) {
+            coverDragX = 0
+            coverHidden = false
+        } completion: {
+            coverSwiping = false
+        }
     }
 
     // Ajuste de BPM: capa intacta; a luz corre pela borda só enquanto o BPM está mudando
@@ -366,13 +409,14 @@ struct CoverBPMChip: View {
     let trend: Int
     let accent: Color
     var blinkOpacity: Double = 1.0
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         let formatted = String(format: "%.1f", bpm)
         let activeBorder = trend != 0
             ? accent.opacity(0.35 + 0.55 * blinkOpacity)
             : accent.opacity(0.65)
-        let activeBg = trend != 0
+        let activeBg = trend != 0 && !theme.isOLED
             ? Color(white: 0.22).opacity(0.55 * (1.0 - blinkOpacity))
             : Color.clear
 
@@ -392,7 +436,7 @@ struct CoverBPMChip: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3.5)
-        .background(Color.black.opacity(0.56), in: Capsule(style: .continuous))
+        .background(theme.isOLED ? Color.black : Color.black.opacity(0.56), in: Capsule(style: .continuous))
         .background(activeBg, in: Capsule(style: .continuous))
         .overlay(
             Capsule(style: .continuous)
@@ -408,19 +452,27 @@ private struct CoverFaceView: View {
     let side: CGFloat
 
     @Environment(AuthViewModel.self) private var auth
+    @Environment(\.appTheme) private var theme
     @State private var loadedImage: UIImage?
 
     var body: some View {
         let target = max(side, 1)
         let image = loadedImage ?? coverArt.flatMap { ImageCache.shared.cachedImage(id: $0, size: 600) }
         let (boxW, boxH) = Self.fitted(image, target: target)
-        let corner = CoverStageMetrics.coverCorner
+        let corner = min(CoverStageMetrics.coverCorner, min(boxW, boxH) / 2)
 
         Group {
             if let image {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
+            } else if theme.isOLED {
+                Color.black
+                    .overlay(
+                        Image(systemName: "music.note")
+                            .font(.system(size: max(14, target * 0.12), weight: .light))
+                            .foregroundStyle(.white.opacity(0.32))
+                    )
             } else {
                 LinearGradient(colors: [Color(white: 0.22), Color(white: 0.12)], startPoint: .topLeading, endPoint: .bottomTrailing)
                     .overlay(
@@ -431,8 +483,15 @@ private struct CoverFaceView: View {
             }
         }
         .frame(width: boxW, height: boxH)
-        .clipShape(RoundedRectangle(cornerRadius: min(corner, min(boxW, boxH) / 2), style: .continuous))
-        .shadow(color: .black.opacity(0.55), radius: 22 * min(target / 300, 1.2), y: 10)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: corner, style: .continuous)
+                .strokeBorder(
+                    image == nil && theme.isOLED ? Color.white.opacity(0.18) : theme.coverOutline,
+                    lineWidth: theme.isOLED ? 0.6 : 0
+                )
+        )
+        .shadow(color: theme.isOLED ? .clear : .black.opacity(0.55), radius: 22 * min(target / 300, 1.2), y: 10)
         .frame(width: target, height: target)
         .task(id: coverArt) {
             guard let coverArt else { loadedImage = nil; return }

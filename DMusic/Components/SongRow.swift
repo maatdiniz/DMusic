@@ -4,6 +4,7 @@ struct QualityBadge: View {
     let text: String
     var highlighted = false
     var accent: Color? = nil
+    @Environment(\.appTheme) private var theme
 
     private var fg: Color {
         if let accent { return accent }
@@ -11,8 +12,15 @@ struct QualityBadge: View {
     }
 
     private var bg: Color {
+        if theme.isOLED { return .black }
         if let accent { return accent.opacity(0.13) }
         return highlighted ? Color(red: 0.90, green: 0.78, blue: 0.42).opacity(0.16) : Color.white.opacity(0.10)
+    }
+
+    private var stroke: Color {
+        guard theme.isOLED else { return .clear }
+        if let accent { return accent.opacity(0.38) }
+        return highlighted ? Color(red: 0.90, green: 0.78, blue: 0.42).opacity(0.42) : theme.badgeStroke
     }
 
     var body: some View {
@@ -22,6 +30,7 @@ struct QualityBadge: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(bg, in: Capsule())
+            .overlay(Capsule().strokeBorder(stroke, lineWidth: theme.isOLED ? 0.65 : 0))
             .foregroundStyle(fg)
     }
 }
@@ -40,13 +49,17 @@ struct ExplicitBadge: View {
 
 /// Indicador discreto de alta fidelidade (substitui o texto detalhado de formato/qualidade nas listas).
 struct HiResTag: View {
+    @Environment(\.appTheme) private var theme
+    private let gold = Color(red: 0.90, green: 0.78, blue: 0.42)
+
     var body: some View {
         Text("HI-RES")
             .font(.system(size: 9, weight: .heavy, design: .rounded))
-            .foregroundStyle(Color(red: 0.90, green: 0.78, blue: 0.42))
+            .foregroundStyle(gold)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
-            .background(Color(red: 0.90, green: 0.78, blue: 0.42).opacity(0.14), in: Capsule())
+            .background(theme.isOLED ? Color.black : gold.opacity(0.14), in: Capsule())
+            .overlay(Capsule().strokeBorder(theme.isOLED ? gold.opacity(0.42) : Color.clear, lineWidth: 0.65))
             .accessibilityLabel("Alta fidelidade")
     }
 }
@@ -54,6 +67,7 @@ struct HiResTag: View {
 /// Tag padronizada de tonalidade Camelot (apenas número e letra na cor suavizada da roda, sem borda).
 struct CamelotBadge: View {
     let camelot: String
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         let camColor = CamelotPalette.color(for: camelot)
@@ -62,7 +76,8 @@ struct CamelotBadge: View {
             .monospacedDigit()
             .frame(width: 30)
             .padding(.vertical, 2)
-            .background(Color.white.opacity(0.09), in: Capsule())
+            .background(theme.badgeFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(theme.isOLED ? camColor.opacity(0.36) : Color.clear, lineWidth: 0.65))
             .foregroundStyle(camColor)
     }
 }

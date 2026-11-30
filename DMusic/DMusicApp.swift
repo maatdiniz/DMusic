@@ -30,6 +30,7 @@ struct DMusicApp: App {
                 .environment(favorites)
                 .environment(analysisStore)
                 .environment(transitionAudit)
+                .environment(\.appTheme, cacheSettings.appearance.theme)
                 .tint(Color(red: 0.04, green: 0.52, blue: 1.0))
         }
     }

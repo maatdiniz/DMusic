@@ -52,6 +52,7 @@ struct PlaylistPickerRequest: Identifiable {
 
 struct ActionMenuSheet: View {
     let request: ActionMenuRequest
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     @State private var page: [ActionMenuItem]?
     @State private var pageTitle = ""
@@ -68,7 +69,7 @@ struct ActionMenuSheet: View {
         }
         .animation(.easeInOut(duration: 0.22), value: page == nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(DarkSheetTheme.background)
+        .background(theme.sheetBackground)
         .preferredColorScheme(.dark)
     }
 
@@ -91,7 +92,7 @@ struct ActionMenuSheet: View {
                 if let message = request.message {
                     Text(message)
                         .font(.footnote)
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 4)
                 }
@@ -158,10 +159,10 @@ struct ActionMenuSheet: View {
                 .buttonStyle(ActionMenuRowStyle())
             }
         }
-        .background(DarkSheetTheme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(theme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(DarkSheetTheme.cardStroke, lineWidth: 0.7)
+                .strokeBorder(theme.cardStroke, lineWidth: theme.cardStrokeWidth)
         )
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
@@ -182,6 +183,7 @@ struct ActionMenuSheet: View {
 
 private struct ActionMenuHeaderView: View {
     let header: ActionMenuHeader
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         HStack(spacing: 12) {
@@ -195,7 +197,7 @@ private struct ActionMenuHeaderView: View {
                 if let subtitle = header.subtitle, !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(DarkSheetTheme.secondaryText)
+                        .foregroundStyle(theme.secondaryText)
                         .lineLimit(1)
                 }
                 if !header.badges.isEmpty {
@@ -213,6 +215,7 @@ private struct ActionMenuHeaderView: View {
 
 private struct ActionMenuRow: View {
     let item: ActionMenuItem
+    @Environment(\.appTheme) private var theme
 
     private var tint: Color {
         switch item.style {
@@ -235,7 +238,7 @@ private struct ActionMenuRow: View {
                 if let subtitle = item.subtitle {
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundStyle(DarkSheetTheme.footerText)
+                        .foregroundStyle(theme.footerText)
                 }
             }
             Spacer(minLength: 8)
@@ -265,9 +268,11 @@ private struct ActionMenuRowStyle: ButtonStyle {
 }
 
 private struct ActionMenuDivider: View {
+    @Environment(\.appTheme) private var theme
+
     var body: some View {
         Rectangle()
-            .fill(DarkSheetTheme.divider)
+            .fill(theme.divider)
             .frame(height: 0.5)
             .padding(.leading, 50)
     }
@@ -284,12 +289,21 @@ extension View {
     /// Apresenta o painel de menu a partir de um estado local. Necessário dentro de outro painel (ex.: a fila),
     /// porque o SwiftUI não abre dois painéis a partir do mesmo ponto.
     func actionMenuSheet(_ item: Binding<ActionMenuRequest?>) -> some View {
-        sheet(item: item) { request in
+        modifier(ActionMenuSheetModifier(item: item))
+    }
+}
+
+private struct ActionMenuSheetModifier: ViewModifier {
+    @Binding var item: ActionMenuRequest?
+    @Environment(\.appTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content.sheet(item: $item) { request in
             ActionMenuSheet(request: request)
                 .presentationDetents(ActionMenuDetents.detents(for: request))
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(26)
-                .presentationBackground(DarkSheetTheme.background)
+                .presentationBackground(theme.sheetBackground)
         }
     }
 }

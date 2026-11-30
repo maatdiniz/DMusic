@@ -62,6 +62,19 @@ nonisolated struct MixServerClient: Sendable {
         return try JSONDecoder().decode(TransitionPlan.self, from: data)
     }
 
+    /// Veredito do usuário sobre uma transição já tocada (JSON já montado). O servidor guarda as aprovadas e passa a
+    /// reaproveitar a receita em pares parecidos.
+    func sendTransitionFeedback(body: Data) async throws {
+        guard let url = URL(string: "\(baseURL)/api/transition-feedback") else { throw URLError(.badURL) }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        req.timeoutInterval = 8
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+    }
+
     func triggerScan() async throws {
         guard let url = URL(string: "\(baseURL)/api/scan") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
@@ -88,6 +101,13 @@ actor TrackGridCache {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
         dir = base.appendingPathComponent("grids", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    /// Há grade do servidor em memória ou em disco (válida) para a faixa? Usado só pelo modo nerd.
+    func hasGrid(for songId: String) -> Bool {
+        if memory[songId] != nil { return true }
+        let safe = String(songId.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? Character($0) : "_" })
+        return FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(safe).json").path)
     }
 
     func grid(for songId: String, client: MixServerClient?) async -> ServerTrackGrid? {

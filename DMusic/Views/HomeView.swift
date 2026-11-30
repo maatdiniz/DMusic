@@ -4,6 +4,7 @@ struct HomeView: View {
     @Environment(AuthViewModel.self) private var auth
     @Environment(HomeViewModel.self) private var vm
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.appTheme) private var theme
     @State private var showSettings = false
     @State private var startingGenre = false
     @State private var genreNotice: String?
@@ -23,7 +24,7 @@ struct HomeView: View {
                                 .font(.system(size: 15, weight: .semibold))
                                 .foregroundStyle(Color.white.opacity(0.85))
                                 .frame(width: 34, height: 34)
-                                .background(Color.white.opacity(0.10), in: Circle())
+                                .themedCircleControl(theme)
                         }
                         .buttonStyle(.plain)
                     }
@@ -40,6 +41,7 @@ struct HomeView: View {
                 }
                 .padding(.vertical, 12)
             }
+            .background(theme.background.ignoresSafeArea())
             .overlay { if vm.isLoading && vm.newest.isEmpty { ProgressView() } }
             .toolbar(.hidden, for: .navigationBar)
             .playerBottomSpace()
@@ -118,7 +120,10 @@ struct HomeView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Color.white.opacity(0.08), in: Capsule())
+                            .background(theme.isOLED ? Color.black : Color.white.opacity(0.08), in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(theme.badgeStroke, lineWidth: theme.isOLED ? 0.7 : 0)
+                            )
                     }
                     .padding(.horizontal, 16)
                     .contentShape(Rectangle())
@@ -140,6 +145,7 @@ struct HomeView: View {
 private struct HomeCategoryGridView: View {
     let title: String
     let albums: [Album]
+    @Environment(\.appTheme) private var theme
 
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
 
@@ -156,6 +162,7 @@ private struct HomeCategoryGridView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
+        .themedNavigationSurface(theme)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .playerBottomSpace()

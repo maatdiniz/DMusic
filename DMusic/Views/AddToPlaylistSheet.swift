@@ -3,6 +3,7 @@ import SwiftUI
 struct AddToPlaylistSheet: View {
     let songs: [Song]
     @Environment(AuthViewModel.self) private var auth
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     @State private var playlists: [Playlist] = []
     @State private var newName = ""
@@ -19,6 +20,7 @@ struct AddToPlaylistSheet: View {
                             .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty || busy)
                     }
                 }
+                .themedListRow(theme)
                 Section("Adicionar a") {
                     ForEach(playlists) { pl in
                         Button { run { try await $0.addToPlaylist(id: pl.id, songIds: songs.map(\.id)) } } label: {
@@ -26,13 +28,16 @@ struct AddToPlaylistSheet: View {
                         }.disabled(busy)
                     }
                 }
-                if let error { Section { Text(error).foregroundStyle(.red) } }
+                .themedListRow(theme)
+                if let error { Section { Text(error).foregroundStyle(.red) }.themedListRow(theme) }
             }
+            .themedListSurface(theme)
             .navigationTitle(songs.count == 1 ? "Adicionar à playlist" : "Adicionar \(songs.count) faixas")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } } }
             .task { if let c = auth.client { playlists = (try? await c.playlists()) ?? [] } }
         }
+        .themedSheetBackground(theme)
         .preferredColorScheme(.dark)
     }
 

@@ -3,6 +3,7 @@ import SwiftUI
 /// Tela de guia visual explicando todas as cores da barra de tempo, palco de capas, espectrograma Rekordbox,
 /// badges abaixo da barra e todas as curvas de volume, estilos de EQ, filtros e durações disponíveis no Automix.
 struct AutomixGuideView: View {
+    @Environment(\.appTheme) private var theme
     private let purple = Color(red: 0.72, green: 0.36, blue: 1.0)
     private let coral = Color(red: 1.0, green: 0.34, blue: 0.38)
     private let amber = Color(red: 1.0, green: 0.62, blue: 0.12)
@@ -53,6 +54,7 @@ struct AutomixGuideView: View {
             } header: {
                 Text("Barra de Tempo e Sincronização")
             }
+            .themedListRow(theme)
 
             Section {
                 GuideColorRow(
@@ -79,6 +81,7 @@ struct AutomixGuideView: View {
             } header: {
                 Text("Palco de Capas & Espectrograma (Decks A e B)")
             }
+            .themedListRow(theme)
 
             Section {
                 GuideColorRow(
@@ -119,6 +122,7 @@ struct AutomixGuideView: View {
             } header: {
                 Text("Info de Mix Abaixo da Barra")
             }
+            .themedListRow(theme)
 
             Section {
                 ForEach(AutomixDurationChoice.allCases) { item in
@@ -127,6 +131,7 @@ struct AutomixGuideView: View {
             } header: {
                 Text("Durações de Mixagem")
             }
+            .themedListRow(theme)
 
             Section {
                 ForEach(AutomixVolumeCurve.allCases.filter { $0 != .auto }) { item in
@@ -135,6 +140,7 @@ struct AutomixGuideView: View {
             } header: {
                 Text("Todas as Curvas de Volume")
             }
+            .themedListRow(theme)
 
             Section {
                 ForEach(AutomixEQStyle.allCases.filter { $0 != .auto }) { item in
@@ -143,6 +149,7 @@ struct AutomixGuideView: View {
             } header: {
                 Text("Todos os Estilos de Equalização (EQ)")
             }
+            .themedListRow(theme)
 
             Section {
                 ForEach(AutomixFilterStyle.allCases.filter { $0 != .auto }) { item in
@@ -151,7 +158,9 @@ struct AutomixGuideView: View {
             } header: {
                 Text("Todos os Filtros Passa-Alta / Passa-Baixa")
             }
+            .themedListRow(theme)
         }
+        .themedListSurface(theme)
         .navigationTitle("Guia de Cores e Mixagens")
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.dark)
@@ -178,6 +187,7 @@ struct AutomixGuideView: View {
         case .crossfadeQuickOut: return "B entra rápido e A cai com saída acelerada para evitar choque vocal."
         case .fadeIn1BarCutOut: return "B faz fade-in de 1 compasso e A corta imediatamente."
         case .overlap1BarCutOut: return "Sobreposição de 1 compasso em cheio seguida de corte limpo da faixa A."
+        case .cutInOffbeatOut: return "Para batidas muito parecidas: B entra de uma vez, já encaixada na batida da A, e a A sai num fade curto entre duas batidas, sem cortar um bumbo."
         }
     }
 
@@ -189,6 +199,7 @@ struct AutomixGuideView: View {
         case .threeBandTransition: return "Troca separada de graves (185 Hz), médios/vocais (1 kHz) e agudos (4.2 kHz)."
         case .quickBassCut: return "Corte rápido do grave da A e entrada imediata do grave da B."
         case .longBassCut: return "Redução longa e progressiva dos graves da faixa A ao longo da janela."
+        case .instantBassSwap: return "O grave da A passa para a B logo na entrada (cerca de 1/8 de compasso), sem deixar os dois bumbos somarem."
         case .bassFadeOut: return "Retira os graves da A em fade contínuo sem corte brusco."
         }
     }

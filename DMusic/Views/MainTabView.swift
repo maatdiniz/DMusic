@@ -2,6 +2,7 @@ import SwiftUI
 
 struct MainTabView: View {
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.appTheme) private var theme
 
     var body: some View {
         @Bindable var player = player
@@ -19,7 +20,7 @@ struct MainTabView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // TabBar sólida escura (sem Liquid Glass), abaixo do MiniPlayer
+            // TabBar sólida escura (ou preto absoluto no modo OLED), abaixo do MiniPlayer
             HStack(spacing: 0) {
                 tabButton(tab: .home, title: "Início", icon: "house.fill")
                 tabButton(tab: .library, title: "Biblioteca", icon: "books.vertical.fill")
@@ -27,13 +28,14 @@ struct MainTabView: View {
             }
             .padding(.top, 8)
             .padding(.bottom, 4)
-            .background(Color(red: 0.06, green: 0.06, blue: 0.07))
+            .background(theme.tabBarBackground)
             .overlay(alignment: .top) {
                 Rectangle()
-                    .fill(Color.white.opacity(0.08))
+                    .fill(theme.tabBarDivider)
                     .frame(height: 0.5)
             }
         }
+        .background(theme.background.ignoresSafeArea())
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .animation(.easeInOut(duration: 0.2), value: player.currentSong?.id)
         .overlay {

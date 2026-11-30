@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 
 // MARK: - Modelo de canais (animação das trocas de faixa)
 
@@ -19,6 +20,8 @@ final class SpectrogramLaneModel {
         var targetY: Double, targetH: Double, targetAlpha: Double
         var time: Double
         var rate: Double
+        /// `false` no deck B que espera parado embaixo (o tempo dele não anda): sem piscar de batida.
+        var playing: Bool = true
     }
 
     private(set) var lanes: [Lane] = []
@@ -27,7 +30,9 @@ final class SpectrogramLaneModel {
     private(set) var overviewBlend: Double = 1
     private var lastDate: Date?
 
-    func update(now: Date, snap: AutomixAudioEngine.LiveDeckSnapshot, dual: Bool, hasData: (String) -> Bool) {
+    /// `latency`: atraso entre o áudio sair do app e chegar ao ouvido (Bluetooth chega a 150–250 ms). A onda rola esse
+    /// tempo atrás da posição do motor, para as batidas cruzarem a agulha junto com o som que se ouve.
+    func update(now: Date, snap: AutomixAudioEngine.LiveDeckSnapshot, dual: Bool, latency: Double, hasData: (String) -> Bool) {
         let isFirstFrame = (lastDate == nil)
         let dt = lastDate.map { min(max(now.timeIntervalSince($0), 0), 0.1) } ?? 0
         lastDate = now
@@ -42,8 +47,12 @@ final class SpectrogramLaneModel {
         var promoted = false
 
         func timing(_ id: String) -> (time: Double, rate: Double) {
-            if id == snap.songIdA { return (snap.timeA, Double(max(snap.rateA, 0.5))) }
-            if id == snap.songIdB { return (timeB, Double(max(snap.rateB, 0.5))) }
+            if id == snap.songIdA { return (max(0, snap.timeA - latency * Double(max(snap.rateA, 0.5))), Double(max(snap.rateA, 0.5))) }
+            if id == snap.songIdB {
+                let rateB = Double(max(snap.rateB, 0.5))
+                // O deck B que espera parado não toca: não há atraso a compensar
+                return (snap.hasStartedIncoming ? max(0, timeB - latency * rateB) : timeB, rateB)
+            }
             return (0, 1)
         }
 
@@ -60,12 +69,14 @@ final class SpectrogramLaneModel {
                 lanes[i].targetAlpha = 1
                 lanes[i].time = t.time
                 lanes[i].rate = t.rate
+                lanes[i].playing = role == .top || snap.hasStartedIncoming
             } else {
                 var lane = Lane(
                     id: id, role: role,
                     y: ty, h: th, alpha: isFirstFrame ? 1 : 0, waveAlpha: isFirstFrame && hasData(id) ? 1 : 0,
                     targetY: ty, targetH: th, targetAlpha: 1,
-                    time: t.time, rate: t.rate
+                    time: t.time, rate: t.rate,
+                    playing: role == .top || snap.hasStartedIncoming
                 )
                 if !isFirstFrame && role == .bottom { lane.y = 1.0; lane.h = 0.5 } // sobe de baixo
                 lanes.append(lane)
@@ -109,18 +120,24 @@ final class SpectrogramLaneModel {
 struct ScrollingSpectrogramView: View {
     @Environment(AudioPlayerManager.self) private var player
     @Environment(TrackAnalysisStore.self) private var analysisStore
+    @Environment(\.appTheme) private var theme
 
     /// Cache indexado por `songId` para nunca apagar a onda do Deck A quando `currentSong` muda para a Faixa B no início do mix.
     @State private var spectralCache: [String: TrackSpectralData] = [:]
+    /// Faixas cuja grade veio do servidor. As demais usam a grade reserva do aparelho (andamento fixo e menos precisa).
+    @State private var serverGridIds: Set<String> = []
+    /// Atraso de saída do áudio (Bluetooth/AirPlay), lido da sessão de áudio.
+    @State private var outputLatency: Double = 0
     @State private var model = SpectrogramLaneModel()
     /// Zoom em compassos (a janela de tempo acompanha o BPM, então a grade fica sempre do mesmo tamanho na tela)
     @State private var windowBars: Double = 6.0
+    /// Piscar na agulha a cada batida que passa por ela (maior no 1 do compasso).
+    @AppStorage("spectrogram_beat_flash") private var beatFlash = true
 
     private let zoomBarSteps: [Double] = [4.0, 6.0, 10.0]
     private static let deckAColor = Color(red: 0.16, green: 0.86, blue: 0.48)
     private static let deckBColor = Color(red: 1.0, green: 0.68, blue: 0.16)
     private static let playheadColor = Color(red: 1.0, green: 0.24, blue: 0.28)
-    private static let stageColor = Color(red: 0.04, green: 0.045, blue: 0.06)
     private static let playheadFraction: CGFloat = 0.35
 
     var body: some View {
@@ -131,12 +148,12 @@ struct ScrollingSpectrogramView: View {
         let extractKeyA = "\(activeIdA ?? "")|\(player.currentSong?.id ?? "")"
         let extractKeyB = "\(activeIdB ?? "")|\(player.activeTransitionPlan?.trackB.id ?? "")|\(player.preparedMixHint ?? "")"
 
-        // 30 fps basta para a onda rolar com um deck só (≈1,5 px por quadro); 60 fps só durante a mixagem
-        TimelineView(.animation(minimumInterval: player.coverStageMode != .idle ? 1.0 / 60.0 : 1.0 / 30.0, paused: !player.isPlaying)) { timeline in
+        // 30 fps basta para a onda rolar com um deck só (≈1,5 px por quadro); 60 fps durante a mixagem e com o piscar ligado
+        TimelineView(.animation(minimumInterval: (player.coverStageMode != .idle || beatFlash) ? 1.0 / 60.0 : 1.0 / 30.0, paused: !player.isPlaying)) { timeline in
             let liveSnap = player.liveDeckSnapshot()
             let liveDual = (liveSnap.songIdB != nil && (liveSnap.plan != nil || liveSnap.hasStartedIncoming || liveSnap.phase == .ramping || liveSnap.phase == .mixing))
             let cache = spectralCache
-            let _ = model.update(now: timeline.date, snap: liveSnap, dual: liveDual, hasData: { cache[$0] != nil })
+            let _ = model.update(now: timeline.date, snap: liveSnap, dual: liveDual, latency: outputLatency, hasData: { cache[$0] != nil })
             let lanes = model.lanes
             let plan = liveSnap.plan
             // Janela em segundos = compassos visíveis × duração de um compasso de A (no andamento atual, com o pitch)
@@ -151,12 +168,12 @@ struct ScrollingSpectrogramView: View {
 
                 // Canais de onda (toda a largura da tela)
                 Canvas { ctx, size in
-                    Self.drawLanes(ctx: &ctx, size: size, lanes: lanes, cache: cache, plan: plan, window: window)
+                    Self.drawLanes(ctx: &ctx, size: size, lanes: lanes, cache: cache, plan: plan, window: window, flash: beatFlash && player.isPlaying)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Self.stageColor)
+                .background(theme.spectrogramStage)
 
-                Divider().background(Color.white.opacity(0.12))
+                Divider().background(Color.white.opacity(theme.isOLED ? 0.15 : 0.12))
 
                 // Barra de visão geral da faixa ativa (cruza suavemente quando a faixa muda)
                 let ovId = model.overviewId
@@ -174,10 +191,18 @@ struct ScrollingSpectrogramView: View {
                     )
                 }
                 .frame(height: 30)
-                .background(Color(red: 0.055, green: 0.06, blue: 0.08))
+                .background(theme.spectrogramOverview)
             }
         }
         .frame(maxWidth: .infinity)
+        .task {
+            // Relê o atraso de saída a cada 2 s: ao conectar/desconectar fones ele muda, e no Bluetooth só estabiliza tocando
+            while !Task.isCancelled {
+                let session = AVAudioSession.sharedInstance()
+                outputLatency = min(max(session.outputLatency + session.ioBufferDuration, 0), 0.6)
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
         .task(id: extractKeyA) {
             await ensureExtracted(songId: activeIdA)
         }
@@ -222,13 +247,26 @@ struct ScrollingSpectrogramView: View {
                             .foregroundStyle(.white.opacity(0.5))
                     }
 
+                    // Aviso quando a grade de batidas é a reserva do aparelho (o servidor não respondeu para esta faixa)
+                    if let idA = snap.songIdA, spectralCache[idA] != nil, !serverGridIds.contains(idA) {
+                        Text("GRADE LOCAL")
+                            .font(.system(size: 8.5, weight: .heavy, design: .rounded))
+                            .foregroundStyle(Color(red: 1.0, green: 0.68, blue: 0.16))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color(red: 1.0, green: 0.68, blue: 0.16).opacity(0.16), in: Capsule())
+                    }
+
                     if abs(pitchPctA) >= 0.1 {
                         Text(String(format: "%+.1f%%", pitchPctA))
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundStyle(pitchPctA > 0 ? Color(red: 0.78, green: 0.48, blue: 1.0) : Color(red: 1.0, green: 0.42, blue: 0.45))
                             .padding(.horizontal, 5)
                             .padding(.vertical, 1.5)
-                            .background(Color.white.opacity(0.08), in: Capsule())
+                            .background(theme.isOLED ? Color.black : Color.white.opacity(0.08), in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(theme.isOLED ? Color.white.opacity(0.18) : Color.clear, lineWidth: 0.6)
+                            )
                     }
                 }
 
@@ -265,6 +303,23 @@ struct ScrollingSpectrogramView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
 
+                // Piscar a cada batida na agulha (liga/desliga)
+                Button {
+                    beatFlash.toggle()
+                } label: {
+                    Image(systemName: beatFlash ? "bolt.fill" : "bolt.slash")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(beatFlash ? Color(red: 1.0, green: 0.30, blue: 0.25) : .white.opacity(0.55))
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(theme.isOLED ? Color.black : Color.white.opacity(0.10), in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(theme.isOLED ? Color.white.opacity(0.20) : Color.clear, lineWidth: 0.7)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(beatFlash ? "Desligar o piscar das batidas" : "Ligar o piscar das batidas")
+
                 // Zoom cíclico (4 / 6 / 10 compassos)
                 Button {
                     if let idx = zoomBarSteps.firstIndex(of: windowBars) {
@@ -278,7 +333,10 @@ struct ScrollingSpectrogramView: View {
                         .foregroundStyle(.white.opacity(0.8))
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
-                        .background(Color.white.opacity(0.10), in: Capsule())
+                        .background(theme.isOLED ? Color.black : Color.white.opacity(0.10), in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder(theme.isOLED ? Color.white.opacity(0.20) : Color.clear, lineWidth: 0.7)
+                        )
                 }
                 .buttonStyle(.plain)
             }
@@ -321,17 +379,22 @@ struct ScrollingSpectrogramView: View {
 
                     Spacer(minLength: 0)
 
-                    // A transição é contada em compassos (bars), não em segundos
+                    // A transição é contada em compassos e batidas (compasso.batida: 1.1, 1.2, 1.3, 1.4, 2.1 … N.4), não em segundos
                     if let plan = snap.plan, plan.trackA.bpm > 0 {
-                        let barSec = 240.0 / plan.trackA.bpm
+                        let beatSec = 60.0 / plan.trackA.bpm
                         let total = Self.mixBars(plan)
                         if snap.hasStartedIncoming {
-                            let done = min(max((snap.timeA - plan.trackA.mixStartSec) / barSec, 0), Double(total))
-                            barsPill("\(min(Int(done) + 1, total))/\(total) BARS", color: Self.deckAColor)
+                            let doneBeats = min(max((snap.timeA - plan.trackA.mixStartSec) / beatSec, 0), Double(total * 4) - 0.001)
+                            let n = Int(doneBeats)
+                            barsPill("\(n / 4 + 1).\(n % 4 + 1)/\(total) BARS", color: Self.deckAColor)
                         } else {
-                            let left = (plan.trackA.mixStartSec - snap.timeA) / barSec
-                            if left > 0, left <= 99 {
-                                barsPill("MIX EM \(Int(ceil(left))) BARS", color: Self.deckBColor)
+                            // Contagem regressiva no mesmo formato compasso.batida, de 4.4, 4.3, 4.2, 4.1, 3.4 … até 1.1
+                            // (a última batida antes da mixagem); nunca mostra 0.
+                            let leftBeats = (plan.trackA.mixStartSec - snap.timeA) / beatSec
+                            // Só nos 4 últimos compassos antes da mixagem (antes aparecia a até 99 compassos, logo no início da música)
+                            if leftBeats > 0, leftBeats <= 4 * 4 {
+                                let r = Int(ceil(leftBeats)) - 1   // 0 = última batida
+                                barsPill("MIX EM \(r / 4 + 1).\(r % 4 + 1)", color: Self.deckBColor)
                             }
                         }
                     }
@@ -341,7 +404,7 @@ struct ScrollingSpectrogramView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(Color(red: 0.075, green: 0.082, blue: 0.105))
+        .background(theme.spectrogramHeader)
         .animation(.easeInOut(duration: 0.30), value: showDual)
         .animation(.easeInOut(duration: 0.22), value: snap.phase)
     }
@@ -372,13 +435,14 @@ struct ScrollingSpectrogramView: View {
         lanes: [SpectrogramLaneModel.Lane],
         cache: [String: TrackSpectralData],
         plan: TransitionPlan?,
-        window: Double
+        window: Double,
+        flash: Bool
     ) {
         // Canais que estão saindo ficam por baixo dos que estão entrando
         for lane in lanes.sorted(by: { ($0.role == .exiting ? 0 : 1) < ($1.role == .exiting ? 0 : 1) }) {
             let rect = CGRect(x: 0, y: size.height * lane.y, width: size.width, height: max(0, size.height * lane.h))
             guard rect.height > 1, lane.alpha > 0.01 else { continue }
-            drawLane(ctx: &ctx, rect: rect, lane: lane, data: cache[lane.id], plan: plan, window: window)
+            drawLane(ctx: &ctx, rect: rect, lane: lane, data: cache[lane.id], plan: plan, window: window, flash: flash)
             if lane.role == .bottom {
                 ctx.fill(Path(CGRect(x: 0, y: rect.minY, width: size.width, height: 1)), with: .color(.white.opacity(0.18 * lane.alpha)))
             }
@@ -414,7 +478,8 @@ struct ScrollingSpectrogramView: View {
         lane: SpectrogramLaneModel.Lane,
         data: TrackSpectralData?,
         plan: TransitionPlan?,
-        window: Double
+        window: Double,
+        flash: Bool
     ) {
         ctx.drawLayer { layer in
             layer.clip(to: Path(rect))
@@ -533,6 +598,37 @@ struct ScrollingSpectrogramView: View {
                 j += 1
             }
 
+            // 3b. Piscar neon branco atrás da agulha vermelha, em cada batida que passa por ela. É estreito e intenso:
+            // o brilho todo fica colado na agulha (a vermelha continua por cima). O 1 do compasso pisca mais largo,
+            // mais forte e dura um pouco mais. Cada canal usa a própria grade (A e B piscam separados) e só o deck que
+            // está tocando pisca.
+            if flash, lane.playing, rate > 0.05 {
+                let idx = lowerBound(data.beats, currentTime + 0.0005) - 1
+                if idx >= 0 {
+                    let beatTime = data.beats[idx]
+                    let since = (currentTime - beatTime) / rate   // segundos reais desde a batida
+                    let k = lowerBound(data.downbeats, beatTime - 0.03)
+                    let isDown = k < data.downbeats.count && abs(data.downbeats[k] - beatTime) < 0.03
+                    let tau = isDown ? 0.13 : 0.07
+                    if since >= 0, since < tau * 6 {
+                        let f = exp(-since / tau)
+                        // Camadas de brilho (de fora para dentro) + núcleo branco
+                        let halos: [(width: CGFloat, alpha: Double)] = isDown
+                            ? [(26, 0.14), (17, 0.28), (10, 0.55)]
+                            : [(13, 0.12), (8, 0.26), (5, 0.5)]
+                        var column = Path()
+                        column.move(to: CGPoint(x: playheadX, y: rect.minY))
+                        column.addLine(to: CGPoint(x: playheadX, y: rect.maxY))
+                        for halo in halos {
+                            layer.stroke(column, with: .color(.white.opacity(halo.alpha * f)),
+                                         style: StrokeStyle(lineWidth: halo.width, lineCap: .round))
+                        }
+                        layer.stroke(column, with: .color(.white.opacity(min(1, f * 1.1))),
+                                     style: StrokeStyle(lineWidth: isDown ? 4.5 : 3.0, lineCap: .round))
+                    }
+                }
+            }
+
             // 4. Marcadores de ponto de mixagem (saída de A / entrada de B)
             if let plan {
                 let cue: (time: Double, color: Color)? =
@@ -626,6 +722,7 @@ struct ScrollingSpectrogramView: View {
                 beats: grid.beats,
                 downbeats: grid.downbeats
             )
+            serverGridIds.insert(songId)
         }
 
         // Limita o cache local a 8 faixas, sem nunca descartar as que estão tocando ou prestes a tocar

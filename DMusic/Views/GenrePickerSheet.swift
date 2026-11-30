@@ -25,6 +25,7 @@ extension GenreTaxonomy {
 /// Escolha manual das famílias de gênero. Alimenta os modos de gênero e o pool do Automix.
 struct GenrePickerSheet: View {
     let request: GenrePickerRequest
+    @Environment(\.appTheme) private var theme
     @Environment(\.dismiss) private var dismiss
     @State private var revision = 0
 
@@ -52,6 +53,7 @@ struct GenrePickerSheet: View {
                 } header: {
                     Text(request.albumId != nil ? "Tags do álbum" : "Tag do arquivo")
                 }
+                .themedListRow(theme)
                 Section {
                     ForEach(GenreFamily.allCases.filter { $0 != .other }) { fam in
                         Button {
@@ -75,17 +77,21 @@ struct GenrePickerSheet: View {
                 } footer: {
                     Text("Uma faixa pode estar em várias famílias. O Automix e os mixes por gênero usam essas escolhas para montar a fila.")
                 }
+                .themedListRow(theme)
                 Section {
                     Button("Restaurar automático", systemImage: "arrow.uturn.backward") {
                         GenreAssignments.shared.reset(songs: request.songs, albumId: request.albumId)
                         revision += 1
                     }
                 }
+                .themedListRow(theme)
             }
+            .themedListSurface(theme)
             .navigationTitle(request.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("OK") { dismiss() } } }
         }
+        .themedSheetBackground(theme)
         .preferredColorScheme(.dark)
     }
 }

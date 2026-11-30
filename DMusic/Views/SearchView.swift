@@ -3,6 +3,7 @@ import SwiftUI
 struct SearchView: View {
     @Environment(AuthViewModel.self) private var auth
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(\.appTheme) private var theme
     @State private var vm = SearchViewModel()
     @State private var isSearchPresented = false
 
@@ -11,7 +12,7 @@ struct SearchView: View {
         @Bindable var player = player
         NavigationStack(path: $player.searchPath) {
             List {
-                if let e = vm.errorMessage { Text(e).foregroundStyle(.red) }
+                if let e = vm.errorMessage { Text(e).foregroundStyle(.red).themedListRow(theme) }
                 if !vm.artists.isEmpty {
                     Section("Artistas") {
                         ForEach(vm.artists) { a in
@@ -23,6 +24,7 @@ struct SearchView: View {
                             }
                         }
                     }
+                    .themedListRow(theme)
                 }
                 if !vm.albums.isEmpty {
                     Section("Álbuns") {
@@ -38,6 +40,7 @@ struct SearchView: View {
                             }
                         }
                     }
+                    .themedListRow(theme)
                 }
                 if !vm.songs.isEmpty {
                     Section("Músicas") {
@@ -47,9 +50,11 @@ struct SearchView: View {
                             })
                         }
                     }
+                    .themedListRow(theme)
                 }
             }
             .listStyle(.plain)
+            .themedListSurface(theme)
             .overlay {
                 if vm.isLoading { ProgressView() }
                 else if !vm.hasResults && vm.query.isEmpty {
