@@ -642,6 +642,12 @@ final class AutomixAudioEngine {
         deck.streamer = nil
         deck.playerNode.stop()
         deck.playerNode.reset()
+        // Esvazia o que ainda está dentro das unidades de efeito (o TimePitch guarda ~100 ms de áudio, o EQ e o reverb
+        // também). O volume do deck é aplicado na ENTRADA do mixer, depois dessas unidades: sem esvaziá-las, esse resto
+        // saía no volume cheio logo após o deck ser desligado (a "última batida" da faixa A ao fim da transição).
+        deck.timePitch.reset()
+        deck.eq.reset()
+        deck.reverb.reset()
         deck.resetDSPToNeutral()
         deck.prerollSilenceSec = 0
         deck.isPaused = false
@@ -1216,7 +1222,7 @@ final class AutomixAudioEngine {
             outgoing.songId = nil
             outgoing.nominalBPM = 0
             outgoing.timePitch.rate = 1.0
-            outgoing.playerNode.volume = 1.0
+            outgoing.playerNode.volume = 0.0   // fica mudo até ser reaproveitado (todo início de deck define o volume)
             activeIndex = (activeIndex == 0) ? 1 : 0
         }
         guard let file = activeDeck.file else { return }
@@ -1573,7 +1579,9 @@ final class AutomixAudioEngine {
             outgoing.songId = nil
             outgoing.nominalBPM = 0
             outgoing.timePitch.rate = 1.0
-            outgoing.playerNode.volume = 1.0
+            // A faixa A termina muda: voltar o volume a 1.0 aqui deixava vazar o resto do áudio dela que ainda estava
+            // nas unidades de efeito. O próximo uso do deck (carregar, preparar a entrada ou seek) define o volume.
+            outgoing.playerNode.volume = 0.0
 
             incoming.playerNode.volume = 1.0
             incoming.resetDSPToNeutral()

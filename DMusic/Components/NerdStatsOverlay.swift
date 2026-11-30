@@ -222,10 +222,10 @@ struct NerdStatsFrameKey: PreferenceKey {
 struct NerdStatsOverlay: View {
     /// Altura fixa do véu: cobre o maior espectrograma (440 pt) e a capa, para não mudar ao trocar de visualização.
     static let fixedHeight: CGFloat = 440
-    /// Informações do topo do véu (cobrindo também o cabeçalho do espectrograma, com o BPM da faixa A) até onde acabam
-    /// os dados do espectrograma, acima da barra de visão geral.
+    /// Informações do topo do véu (cobrindo também o cabeçalho do espectrograma, com o BPM da faixa A) até onde acaba a
+    /// visualização do espectrograma, incluindo a barra de visão geral.
     private static let dataTopInset: CGFloat = 0
-    private static let dataBottomInset: CGFloat = 32
+    private static let dataBottomInset: CGFloat = 0
 
     @Environment(AudioPlayerManager.self) private var player
     private let network = NetworkMonitor.shared

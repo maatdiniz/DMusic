@@ -29,6 +29,9 @@ final class SpectrogramLaneModel {
     private(set) var overviewPrevId: String?
     private(set) var overviewBlend: Double = 1
     private var lastDate: Date?
+    /// Atraso de saída suavizado: acompanha a medição devagar (no máximo 20 ms por segundo), então a onda se adianta ou
+    /// se atrasa aos poucos conforme a medição do momento, sem saltos visíveis.
+    private var smoothLatency: Double?
 
     /// `latency`: atraso entre o áudio sair do app e chegar ao ouvido (Bluetooth chega a 150–250 ms). A onda rola esse
     /// tempo atrás da posição do motor, para as batidas cruzarem a agulha junto com o som que se ouve.
@@ -36,6 +39,15 @@ final class SpectrogramLaneModel {
         let isFirstFrame = (lastDate == nil)
         let dt = lastDate.map { min(max(now.timeIntervalSince($0), 0), 0.1) } ?? 0
         lastDate = now
+        if let current = smoothLatency {
+            var step = (latency - current) * (1 - exp(-dt / 4.0))
+            let maxStep = 0.02 * dt
+            step = min(max(step, -maxStep), maxStep)
+            smoothLatency = current + step
+        } else {
+            smoothLatency = latency
+        }
+        let latency = smoothLatency ?? latency
         let move = isFirstFrame ? 1.0 : 1 - exp(-dt * 11)
         let fade = isFirstFrame ? 1.0 : 1 - exp(-dt * 8)
         let wave = isFirstFrame ? 1.0 : 1 - exp(-dt * 4.5)
@@ -49,9 +61,10 @@ final class SpectrogramLaneModel {
         func timing(_ id: String) -> (time: Double, rate: Double) {
             if id == snap.songIdA { return (max(0, snap.timeA - latency * Double(max(snap.rateA, 0.5))), Double(max(snap.rateA, 0.5))) }
             if id == snap.songIdB {
+                // A mesma compensação de A (o mesmo atraso em segundos de relógio, já suavizado), mesmo antes de B começar:
+                // assim B não dá um salto ao entrar e os dois canais nunca têm compensações diferentes ao mesmo tempo.
                 let rateB = Double(max(snap.rateB, 0.5))
-                // O deck B que espera parado não toca: não há atraso a compensar
-                return (snap.hasStartedIncoming ? max(0, timeB - latency * rateB) : timeB, rateB)
+                return (max(0, timeB - latency * rateB), rateB)
             }
             return (0, 1)
         }
@@ -112,6 +125,123 @@ final class SpectrogramLaneModel {
     }
 }
 
+// MARK: - Onda pré-desenhada (o espectrograma só desloca imagens a cada quadro)
+
+/// Onda e visão geral de uma faixa já desenhadas em imagens, feitas uma única vez por faixa fora da thread principal.
+/// Antes cada quadro redesenhava ~500 retângulos coloridos por canal (e a barra de visão geral percorria todas as
+/// colunas da faixa); agora cada quadro só posiciona 1–3 imagens.
+nonisolated final class WaveBitmaps: @unchecked Sendable {
+    static let colsPerTile = 1024
+    static let tileHeight = 64
+    let tiles: [CGImage]
+    let overview: CGImage?
+
+    private init(tiles: [CGImage], overview: CGImage?) {
+        self.tiles = tiles
+        self.overview = overview
+    }
+
+    // Cores fixas das 3 bandas, como nas ondas de 3 bandas do Rekordbox: graves em azul, médios em laranja, agudos em branco
+    private static let lowRGB = (0.13, 0.27, 0.92)
+    private static let midRGB = (0.88, 0.56, 0.21)
+    private static let highRGB = (0.98, 0.94, 0.86)
+
+    /// Média móvel (janela 2·raio+1): o contorno vira uma linha contínua de nível, não uma barra por coluna.
+    private static func smoothed(_ v: [Float], radius: Int) -> [Float] {
+        guard radius > 0, v.count > 1 else { return v }
+        var prefix = [Float](repeating: 0, count: v.count + 1)
+        for i in 0..<v.count { prefix[i + 1] = prefix[i] + v[i] }
+        return (0..<v.count).map { i in
+            let lo = max(0, i - radius), hi = min(v.count - 1, i + radius)
+            return (prefix[hi + 1] - prefix[lo]) / Float(hi - lo + 1)
+        }
+    }
+
+    static func build(from data: TrackSpectralData) -> WaveBitmaps? {
+        let n = data.columns.count
+        guard n > 0 else { return nil }
+        // Níveis por banda (0…1), suavizados em ~100 ms
+        let low = smoothed(data.columns.map { Float($0.low) / 255 }, radius: 2)
+        let mid = smoothed(data.columns.map { Float($0.mid) / 255 }, radius: 2)
+        let high = smoothed(data.columns.map { Float($0.high) / 255 }, radius: 2)
+
+        let space = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue
+        let th = Double(tileHeight)
+        let half = th / 2 * 0.98
+        let tileCount = (n + colsPerTile - 1) / colsPerTile
+        var tiles: [CGImage] = []
+        tiles.reserveCapacity(tileCount)
+
+        for t in 0..<tileCount {
+            guard let ctx = CGContext(data: nil, width: colsPerTile, height: tileHeight, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: space, bitmapInfo: info) else { return nil }
+            ctx.setShouldAntialias(true)
+            let base = t * colsPerTile
+            /// Preenche o contorno espelhado de uma banda (uma só forma, sem barras). Uma coluna a mais de cada lado
+            /// mantém a linha contínua na emenda entre as imagens.
+            func fillBand(_ levels: [Float], gain: Float, rgb: (Double, Double, Double)) {
+                func amp(_ c: Int) -> Double {
+                    let idx = base + c
+                    guard idx >= 0, idx < n else { return 0 }
+                    return max(Double(levels[idx] * gain), 0.03)
+                }
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: -0.5, y: th / 2 + amp(-1) * half))
+                for c in 0...colsPerTile { path.addLine(to: CGPoint(x: Double(c) + 0.5, y: th / 2 + amp(c) * half)) }
+                for c in stride(from: colsPerTile, through: -1, by: -1) {
+                    path.addLine(to: CGPoint(x: Double(c) + 0.5, y: th / 2 - amp(c) * half))
+                }
+                path.closeSubpath()
+                ctx.addPath(path)
+                ctx.setFillColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+                ctx.fillPath()
+            }
+            fillBand(low, gain: 1.0, rgb: lowRGB)
+            fillBand(mid, gain: 0.80, rgb: midRGB)
+            fillBand(high, gain: 0.55, rgb: highRGB)
+            guard let image = ctx.makeImage() else { return nil }
+            tiles.append(image)
+        }
+
+        // Barra de visão geral: a faixa inteira em ~600 pontos, com as mesmas 3 camadas, apoiadas na base
+        let bins = 600, ovH = 60
+        var overview: CGImage?
+        if let ctx = CGContext(data: nil, width: bins, height: ovH, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: info) {
+            ctx.setShouldAntialias(true)
+            let per = max(1, n / bins)
+            func binned(_ v: [Float]) -> [Float] {
+                var out = [Float](repeating: 0, count: bins)
+                for b in 0..<bins {
+                    let s0 = b * per, e0 = min(n, s0 + per)
+                    if s0 >= e0 { break }
+                    var peak: Float = 0
+                    for k in s0..<e0 where v[k] > peak { peak = v[k] }
+                    out[b] = peak
+                }
+                return smoothed(out, radius: 1)
+            }
+            func fillOverview(_ levels: [Float], gain: Float, rgb: (Double, Double, Double)) {
+                let path = CGMutablePath()
+                path.move(to: CGPoint(x: 0, y: 2))
+                for b in 0..<bins {
+                    path.addLine(to: CGPoint(x: Double(b) + 0.5, y: 2 + max(Double(levels[b] * gain), 0.03) * Double(ovH - 4)))
+                }
+                path.addLine(to: CGPoint(x: Double(bins), y: 2))
+                path.closeSubpath()
+                ctx.addPath(path)
+                ctx.setFillColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+                ctx.fillPath()
+            }
+            fillOverview(binned(low), gain: 1.0, rgb: lowRGB)
+            fillOverview(binned(mid), gain: 0.80, rgb: midRGB)
+            fillOverview(binned(high), gain: 0.55, rgb: highRGB)
+            overview = ctx.makeImage()
+        }
+        return WaveBitmaps(tiles: tiles, overview: overview)
+    }
+}
+
 /// Visualizador Espectrograma / Waveform RGB rolante a 60 FPS inspirado no Pioneer Rekordbox.
 /// - Ocupa a largura inteira da tela (sem moldura nem cantos arredondados).
 /// - Bandas RGB (Vermelho = Graves/Bumbo, Verde/Amarelo = Médios/Vocais, Azul/Ciano = Agudos).
@@ -124,6 +254,8 @@ struct ScrollingSpectrogramView: View {
 
     /// Cache indexado por `songId` para nunca apagar a onda do Deck A quando `currentSong` muda para a Faixa B no início do mix.
     @State private var spectralCache: [String: TrackSpectralData] = [:]
+    /// Onda pré-desenhada por faixa (ver `WaveBitmaps`).
+    @State private var waveBitmaps: [String: WaveBitmaps] = [:]
     /// Faixas cuja grade veio do servidor. As demais usam a grade reserva do aparelho (andamento fixo e menos precisa).
     @State private var serverGridIds: Set<String> = []
     /// Atraso de saída do áudio (Bluetooth/AirPlay), lido da sessão de áudio.
@@ -140,6 +272,11 @@ struct ScrollingSpectrogramView: View {
     private static let playheadColor = Color(red: 1.0, green: 0.24, blue: 0.28)
     private static let playheadFraction: CGFloat = 0.35
 
+    /// Há dois decks em cena (mixagem armada, rampa ou em andamento)?
+    private static func isDual(_ snap: AutomixAudioEngine.LiveDeckSnapshot) -> Bool {
+        snap.songIdB != nil && (snap.plan != nil || snap.hasStartedIncoming || snap.phase == .ramping || snap.phase == .mixing)
+    }
+
     var body: some View {
         let snap = player.liveDeckSnapshot()
         let activeIdA = snap.songIdA ?? player.currentSong?.id
@@ -148,59 +285,70 @@ struct ScrollingSpectrogramView: View {
         let extractKeyA = "\(activeIdA ?? "")|\(player.currentSong?.id ?? "")"
         let extractKeyB = "\(activeIdB ?? "")|\(player.activeTransitionPlan?.trackB.id ?? "")|\(player.preparedMixHint ?? "")"
 
-        // 30 fps basta para a onda rolar com um deck só (≈1,5 px por quadro); 60 fps durante a mixagem e com o piscar ligado
-        TimelineView(.animation(minimumInterval: (player.coverStageMode != .idle || beatFlash) ? 1.0 / 60.0 : 1.0 / 30.0, paused: !player.isPlaying)) { timeline in
-            let liveSnap = player.liveDeckSnapshot()
-            let liveDual = (liveSnap.songIdB != nil && (liveSnap.plan != nil || liveSnap.hasStartedIncoming || liveSnap.phase == .ramping || liveSnap.phase == .mixing))
-            let cache = spectralCache
-            let _ = model.update(now: timeline.date, snap: liveSnap, dual: liveDual, latency: outputLatency, hasData: { cache[$0] != nil })
-            let lanes = model.lanes
-            let plan = liveSnap.plan
-            // Janela em segundos = compassos visíveis × duração de um compasso de A (no andamento atual, com o pitch)
-            let bpmA = liveSnap.nominalBPMA > 0 ? liveSnap.nominalBPMA
-                : (plan?.trackA.bpm ?? liveSnap.songIdA.flatMap { analysisStore.metadata(for: $0)?.effectiveBPM } ?? 124.0)
-            let window = windowBars * 240.0 / (max(bpmA, 60.0) * Double(max(liveSnap.rateA, 0.5)))
+        VStack(spacing: 0) {
+            // Cabeçalho: textos e etiquetas mudam poucas vezes por segundo, então não precisam acompanhar cada quadro da onda
+            TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                let headSnap = player.liveDeckSnapshot()
+                rekordboxHeader(snap: headSnap, showDual: Self.isDual(headSnap))
+            }
 
-            VStack(spacing: 0) {
-                rekordboxHeader(snap: liveSnap, showDual: liveDual)
+            Divider().background(Color.white.opacity(0.12))
 
-                Divider().background(Color.white.opacity(0.12))
-
-                // Canais de onda (toda a largura da tela)
+            // Canais de onda (toda a largura da tela). 30 fps basta para a onda rolar com um deck só (≈1,5 px por quadro);
+            // 60 fps durante a mixagem e com o piscar ligado
+            TimelineView(.animation(minimumInterval: (player.coverStageMode != .idle || beatFlash) ? 1.0 / 60.0 : 1.0 / 30.0, paused: !player.isPlaying)) { timeline in
+                let liveSnap = player.liveDeckSnapshot()
+                let cache = spectralCache
+                let bitmaps = waveBitmaps
+                let _ = model.update(now: timeline.date, snap: liveSnap, dual: Self.isDual(liveSnap), latency: outputLatency, hasData: { cache[$0] != nil })
+                let lanes = model.lanes
+                let plan = liveSnap.plan
+                // Janela em segundos = compassos visíveis × duração de um compasso de A (no andamento atual, com o pitch)
+                let bpmA = liveSnap.nominalBPMA > 0 ? liveSnap.nominalBPMA
+                    : (plan?.trackA.bpm ?? liveSnap.songIdA.flatMap { analysisStore.metadata(for: $0)?.effectiveBPM } ?? 124.0)
+                let window = windowBars * 240.0 / (max(bpmA, 60.0) * Double(max(liveSnap.rateA, 0.5)))
                 Canvas { ctx, size in
-                    Self.drawLanes(ctx: &ctx, size: size, lanes: lanes, cache: cache, plan: plan, window: window, flash: beatFlash && player.isPlaying)
+                    Self.drawLanes(ctx: &ctx, size: size, lanes: lanes, cache: cache, bitmaps: bitmaps, plan: plan, window: window, flash: beatFlash && player.isPlaying)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(theme.spectrogramStage)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(theme.spectrogramStage)
 
-                Divider().background(Color.white.opacity(theme.isOLED ? 0.15 : 0.12))
+            Divider().background(Color.white.opacity(theme.isOLED ? 0.15 : 0.12))
 
-                // Barra de visão geral da faixa ativa (cruza suavemente quando a faixa muda)
+            // Barra de visão geral da faixa ativa (cruza suavemente quando a faixa muda). A agulha anda ~1,5 px por
+            // segundo, então 5 atualizações por segundo bastam.
+            TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+                let ovSnap = player.liveDeckSnapshot()
+                let cache = spectralCache
+                let bitmaps = waveBitmaps
                 let ovId = model.overviewId
                 let ovPrev = model.overviewPrevId
                 let ovBlend = model.overviewBlend
-                let ovTime = liveSnap.hasStartedIncoming ? liveSnap.timeB : liveSnap.timeA
-                let ovDuration = max(liveSnap.hasStartedIncoming ? liveSnap.durationB : liveSnap.durationA, 1.0)
-                let ovPlan = liveSnap.hasStartedIncoming ? nil : plan
+                let ovTime = ovSnap.hasStartedIncoming ? ovSnap.timeB : ovSnap.timeA
+                let ovDuration = max(ovSnap.hasStartedIncoming ? ovSnap.durationB : ovSnap.durationA, 1.0)
+                let ovPlan = ovSnap.hasStartedIncoming ? nil : ovSnap.plan
                 Canvas { ctx, size in
                     Self.drawOverview(
                         ctx: &ctx, size: size,
                         current: ovId.flatMap { cache[$0] },
+                        currentImage: ovId.flatMap { bitmaps[$0]?.overview },
                         previous: ovBlend < 1 ? ovPrev.flatMap { cache[$0] } : nil,
+                        previousImage: ovBlend < 1 ? ovPrev.flatMap { bitmaps[$0]?.overview } : nil,
                         blend: ovBlend, currentTime: ovTime, duration: ovDuration, plan: ovPlan
                     )
                 }
-                .frame(height: 30)
-                .background(theme.spectrogramOverview)
             }
+            .frame(height: 30)
+            .background(theme.spectrogramOverview)
         }
         .frame(maxWidth: .infinity)
         .task {
-            // Relê o atraso de saída a cada 2 s: ao conectar/desconectar fones ele muda, e no Bluetooth só estabiliza tocando
+            // Mede o atraso de saída a cada 1 s; o modelo o aplica suavizado (ver `smoothLatency`)
             while !Task.isCancelled {
                 let session = AVAudioSession.sharedInstance()
                 outputLatency = min(max(session.outputLatency + session.ioBufferDuration, 0), 0.6)
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(1))
             }
         }
         .task(id: extractKeyA) {
@@ -434,6 +582,7 @@ struct ScrollingSpectrogramView: View {
         size: CGSize,
         lanes: [SpectrogramLaneModel.Lane],
         cache: [String: TrackSpectralData],
+        bitmaps: [String: WaveBitmaps],
         plan: TransitionPlan?,
         window: Double,
         flash: Bool
@@ -442,7 +591,7 @@ struct ScrollingSpectrogramView: View {
         for lane in lanes.sorted(by: { ($0.role == .exiting ? 0 : 1) < ($1.role == .exiting ? 0 : 1) }) {
             let rect = CGRect(x: 0, y: size.height * lane.y, width: size.width, height: max(0, size.height * lane.h))
             guard rect.height > 1, lane.alpha > 0.01 else { continue }
-            drawLane(ctx: &ctx, rect: rect, lane: lane, data: cache[lane.id], plan: plan, window: window, flash: flash)
+            drawLane(ctx: &ctx, rect: rect, lane: lane, data: cache[lane.id], tiles: bitmaps[lane.id]?.tiles, plan: plan, window: window, flash: flash)
             if lane.role == .bottom {
                 ctx.fill(Path(CGRect(x: 0, y: rect.minY, width: size.width, height: 1)), with: .color(.white.opacity(0.18 * lane.alpha)))
             }
@@ -477,6 +626,7 @@ struct ScrollingSpectrogramView: View {
         rect: CGRect,
         lane: SpectrogramLaneModel.Lane,
         data: TrackSpectralData?,
+        tiles: [CGImage]?,
         plan: TransitionPlan?,
         window: Double,
         flash: Bool
@@ -559,8 +709,24 @@ struct ScrollingSpectrogramView: View {
                 waveLayer.opacity = lane.waveAlpha
                 let startIdx = max(0, Int(floor(tMin * data.columnsPerSecond)))
                 let endIdx = min(data.columns.count - 1, Int(ceil(tMax * data.columnsPerSecond)))
-                let colW = max(1.6, CGFloat((1.0 / data.columnsPerSecond) / rate * pxPerWallSec) + 0.4)
                 guard startIdx <= endIdx else { return }
+                if let tiles, !tiles.isEmpty {
+                    // Caminho rápido: só posiciona as imagens pré-desenhadas (cada uma cobre 1024 colunas ≈ 20 s)
+                    let perTile = WaveBitmaps.colsPerTile
+                    let pxPerColumn = CGFloat((1.0 / data.columnsPerSecond) / rate * pxPerWallSec)
+                    let firstTile = max(0, startIdx / perTile)
+                    let lastTile = min(tiles.count - 1, endIdx / perTile)
+                    if firstTile <= lastTile {
+                        for ti in firstTile...lastTile {
+                            let x0 = xForTrackTime(Double(ti * perTile) / data.columnsPerSecond)
+                            let r = CGRect(x: x0, y: midY - maxAmp, width: pxPerColumn * CGFloat(perTile), height: maxAmp * 2)
+                            waveLayer.draw(Image(decorative: tiles[ti], scale: 1), in: r)
+                        }
+                    }
+                    return
+                }
+                // Reserva (as imagens ainda estão sendo feitas): uma barra por coluna
+                let colW = max(1.6, CGFloat((1.0 / data.columnsPerSecond) / rate * pxPerWallSec) + 0.4)
                 for idx in startIdx...endIdx {
                     let col = data.columns[idx]
                     let x = xForTrackTime(Double(idx) / data.columnsPerSecond)
@@ -653,7 +819,9 @@ struct ScrollingSpectrogramView: View {
         ctx: inout GraphicsContext,
         size: CGSize,
         current: TrackSpectralData?,
+        currentImage: CGImage?,
         previous: TrackSpectralData?,
+        previousImage: CGImage?,
         blend: Double,
         currentTime: Double,
         duration: Double,
@@ -690,8 +858,15 @@ struct ScrollingSpectrogramView: View {
                 )
             }
         }
-        if let previous { bars(previous, opacity: 1 - blend) }
-        if let current { bars(current, opacity: blend) }
+        func image(_ img: CGImage, opacity: Double) {
+            guard opacity > 0.01 else { return }
+            ctx.drawLayer { layer in
+                layer.opacity = opacity
+                layer.draw(Image(decorative: img, scale: 1), in: CGRect(x: 0, y: 0, width: size.width, height: size.height))
+            }
+        }
+        if let previousImage { image(previousImage, opacity: 1 - blend) } else if let previous { bars(previous, opacity: 1 - blend) }
+        if let currentImage { image(currentImage, opacity: blend) } else if let current { bars(current, opacity: blend) }
 
         let curX = CGFloat(min(max(currentTime / safeDur, 0), 1)) * size.width
         var p = Path()
@@ -731,8 +906,14 @@ struct ScrollingSpectrogramView: View {
             let keep = Set([snap.songIdA, snap.songIdB, player.currentSong?.id, player.nextSongInQueue?.id].compactMap { $0 })
             if let victim = spectralCache.keys.first(where: { !keep.contains($0) }) {
                 spectralCache.removeValue(forKey: victim)
+                waveBitmaps.removeValue(forKey: victim)
             }
         }
         spectralCache[songId] = extracted
+        // Desenha a onda e a visão geral uma vez, fora da thread principal; até ficarem prontas vale o desenho por coluna
+        let snapshot = extracted
+        if let built = await Task.detached(priority: .utility, operation: { WaveBitmaps.build(from: snapshot) }).value {
+            waveBitmaps[songId] = built
+        }
     }
 }
