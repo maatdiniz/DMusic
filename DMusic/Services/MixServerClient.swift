@@ -99,7 +99,7 @@ actor TrackGridCache {
 
     private init() {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory
-        dir = base.appendingPathComponent("grids", isDirectory: true)
+        dir = base.appendingPathComponent("grids_v2", isDirectory: true)   // v2: grades do servidor agora começam na 1ª batida (cache antigo é descartado)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 

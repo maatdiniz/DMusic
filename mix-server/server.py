@@ -54,11 +54,31 @@ def tracks() -> dict:
     return {"tracks": mix_engine.list_tracks_summary()}
 
 
+def _extend_grid_to_start(beats: list, downbeats: list, bpm: float, grid_mode: str) -> tuple:
+    """Grades constantes antigas perderam a batida e o compasso que caem quase em 0 s (o deslocamento de fase os tornava
+    negativos). Repõe as batidas/compassos que cabem antes do primeiro, de modo que o compasso 1 comece na primeira batida."""
+    if grid_mode != "constant" or bpm <= 0 or not beats:
+        return beats, downbeats
+    period = 60.0 / bpm
+    b = list(beats)
+    while b[0] - period >= -0.001:
+        b.insert(0, round(b[0] - period, 4))
+    d = list(downbeats)
+    if d:
+        while d[0] - 4.0 * period >= -0.001:
+            d.insert(0, round(d[0] - 4.0 * period, 4))
+    return b, d
+
+
 @app.get("/api/track/{song_id}")
 def track_detail(song_id: str) -> dict:
     t = mix_engine.get_track(song_id)
     if not t:
         raise HTTPException(status_code=404, detail="track not analyzed yet")
+    beats, downbeats = _extend_grid_to_start(
+        json.loads(t["beats_json"] or "[]"), json.loads(t["downbeats_json"] or "[]"),
+        float(t["bpm"] or 0.0), t.get("grid_mode") or "",
+    )
     return {
         "id": t["id"],
         "rel_path": t["rel_path"],
@@ -67,8 +87,8 @@ def track_detail(song_id: str) -> dict:
         "camelot": t["camelot"],
         "musical_key": t["musical_key"],
         "energy": t["energy"],
-        "beats": json.loads(t["beats_json"] or "[]"),
-        "downbeats": json.loads(t["downbeats_json"] or "[]"),
+        "beats": beats,
+        "downbeats": downbeats,
         "segments": json.loads(t["segments_json"] or "[]"),
         "bar_beat": json.loads(t.get("bar_beat_json") or "[]"),
         "bar_vocal": json.loads(t.get("bar_vocal_json") or "[]"),

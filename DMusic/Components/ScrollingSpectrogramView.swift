@@ -143,6 +143,42 @@ extension GraphicsContext {
     }
 }
 
+/// Contagem de compassos e batidas de uma faixa (1.1, 1.2, 1.3, 1.4, 2.1 …). Não existe compasso 0: se a faixa começa
+/// com batidas antes do primeiro compasso inteiro (anacruse), elas formam o compasso 1 e o primeiro compasso inteiro é o 2.
+nonisolated enum BarCounting {
+    /// 1 quando há batidas antes do primeiro downbeat (o compasso 1 é a anacruse), senão 0.
+    static func barOffset(beats: [Double], downbeats: [Double]) -> Int {
+        guard let d0 = downbeats.first, let b0 = beats.first else { return 0 }
+        return b0 < d0 - 0.02 ? 1 : 0
+    }
+
+    /// Primeiro índice de `array` (ordenado) com valor > `x`.
+    private static func upperBound(_ array: [Double], _ x: Double) -> Int {
+        var lo = 0, hi = array.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if array[mid] <= x { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    /// (compasso, batida) em `time` segundos da faixa; `nil` antes da primeira batida.
+    static func position(beats: [Double], downbeats: [Double], at time: Double) -> (bar: Int, beat: Int)? {
+        guard !beats.isEmpty else { return nil }
+        let bi = upperBound(beats, time + 0.0005) - 1
+        guard bi >= 0 else { return nil }
+        let off = barOffset(beats: beats, downbeats: downbeats)
+        let di = upperBound(downbeats, time + 0.02) - 1
+        if di < 0 {
+            // Anacruse: as batidas antes do primeiro compasso inteiro ocupam o fim do compasso 1
+            let n = max(1, upperBound(beats, (downbeats.first ?? 0) - 0.02))
+            return (1, min(4, max(1, 4 - n + bi + 1)))
+        }
+        let beatOfDown = max(0, upperBound(beats, downbeats[di] - 0.02))
+        return (di + 1 + off, ((bi - beatOfDown) % 4 + 4) % 4 + 1)
+    }
+}
+
 /// Paleta própria das 4 bandas da onda (graves, médios, presença e ar): um degradê frio e coeso, bem diferente das cores dos programas de DJ conhecidos.
 /// As camadas se sobrepõem da maior (graves) para a menor (ar).
 nonisolated enum WavePalette {
@@ -299,7 +335,8 @@ struct ScrollingSpectrogramView: View {
     private let zoomBarSteps: [Double] = [4.0, 6.0, 10.0]
     private static let deckAColor = Color(red: 0.16, green: 0.86, blue: 0.48)
     private static let deckBColor = Color(red: 1.0, green: 0.68, blue: 0.16)
-    private static let playheadColor = Color(red: 1.0, green: 0.24, blue: 0.28)
+    /// Só a agulha tem cor (laranja suave); a grade de batidas e compassos é toda branca.
+    private static let playheadColor = Color(red: 1.0, green: 0.46, blue: 0.20)
     private static let playheadFraction: CGFloat = 0.35
 
     nonisolated private static func readOutputLatency() -> Double {
@@ -322,7 +359,7 @@ struct ScrollingSpectrogramView: View {
 
         VStack(spacing: 0) {
             // Cabeçalho: textos e etiquetas mudam poucas vezes por segundo, então não precisam acompanhar cada quadro da onda
-            TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+            TimelineView(.periodic(from: .now, by: 0.1)) { _ in
                 let headSnap = player.liveDeckSnapshot()
                 rekordboxHeader(snap: headSnap, showDual: Self.isDual(headSnap))
             }
@@ -405,6 +442,12 @@ struct ScrollingSpectrogramView: View {
             : (snap.songIdA.flatMap { analysisStore.metadata(for: $0)?.effectiveBPM } ?? 0)
         let liveBPMA = baseBPMA > 0 ? baseBPMA * Double(snap.rateA) : 0
         let pitchPctA = (Double(snap.rateA) - 1.0) * 100.0
+
+        // Posição na faixa em compasso.batida (1.1, 1.2, 1.3, 1.4, 2.1 …)
+        let barPosition: (bar: Int, beat: Int)? = snap.songIdA.flatMap { spectralCache[$0] }.flatMap { data in
+            BarCounting.position(beats: data.beats, downbeats: data.downbeats,
+                                 at: max(0, snap.timeA - model.measuredLatency * Double(snap.rateA)))
+        }
 
         let baseBPMB = snap.nominalBPMB > 0
             ? snap.nominalBPMB
@@ -526,6 +569,12 @@ struct ScrollingSpectrogramView: View {
                 .buttonStyle(.plain)
             }
 
+            // Com um deck só, a contagem fica numa linha própria abaixo do raio e do seletor de compassos. Na mixagem ela vai
+            // na linha de B (ver abaixo), para os dados de A e de B continuarem juntos.
+            if !showDual, let pos = barPosition {
+                HStack { Spacer(); barCounter(pos) }
+            }
+
             if showDual, let idB = snap.songIdB {
                 let titleB = player.queue.first(where: { $0.id == idB })?.title ?? "Próxima faixa"
                 HStack(spacing: 5) {
@@ -583,6 +632,9 @@ struct ScrollingSpectrogramView: View {
                             }
                         }
                     }
+
+                    // A contagem de compassos fica fixa no canto direito; a etiqueta do mix ocupa o espaço ao lado dela, à esquerda
+                    if let pos = barPosition { barCounter(pos) }
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
@@ -601,6 +653,19 @@ struct ScrollingSpectrogramView: View {
         return max(1, Int(((plan.trackA.mixEndSec - plan.trackA.mixStartSec) * plan.trackA.bpm / 240.0).rounded()))
     }
 
+    private func barCounter(_ pos: (bar: Int, beat: Int)) -> some View {
+        HStack(spacing: 4) {
+            Text("BAR")
+                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.5))
+            Text("\(pos.bar).\(pos.beat)")
+                .font(.system(size: 13, weight: .bold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+        }
+        .frame(width: 66, alignment: .trailing)
+    }
+
     private func barsPill(_ text: String, color: Color) -> some View {
         Text(text)
             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
@@ -609,7 +674,6 @@ struct ScrollingSpectrogramView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(color.opacity(0.16), in: Capsule())
-            .transition(.opacity)
     }
 
     // MARK: - Desenho dos canais (estático e sem estado: não depende de isolamento de ator)
@@ -778,7 +842,7 @@ struct ScrollingSpectrogramView: View {
 
             // 3. Grade de batidas e compassos: SEMPRE a do servidor (não a do plano nem a detectada no aparelho)
             let beatColor = Color.white.opacity(0.32)
-            let downbeatColor = Color(red: 1.0, green: 0.30, blue: 0.25)
+            let downbeatColor = Color.white
             var i = lowerBound(data.beats, tMin)
             while i < data.beats.count, data.beats[i] <= tMax {
                 let x = xForTrackTime(data.beats[i])

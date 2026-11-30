@@ -331,6 +331,8 @@ struct TransitionAuditDetailView: View {
     @State private var didLoadInitialState = false
     @State private var showSavedBanner = false
     @State private var bannerText = "Preferência salva para a próxima mixagem"
+    @State private var beatMatch = true
+    @State private var paramSheet: StudioParam?
 
     init(entry: TransitionAuditEntry) {
         self.entry = entry
@@ -393,6 +395,9 @@ struct TransitionAuditDetailView: View {
         .navigationBarBackButtonHidden(true)
         .toolbar(.hidden, for: .navigationBar)
         .onAppear(perform: loadInitialValuesIfNeeded)
+        .sheet(item: $paramSheet) { start in
+            StudioParamSheet(page: start, volume: $volumeCurve, eq: $eqStyle, filter: $filterStyle, reverb: $reverbChoice)
+        }
         .onDisappear { player.stopTransitionPreview() }
         .overlay(alignment: .bottom) {
             if showSavedBanner {
@@ -712,7 +717,14 @@ struct TransitionAuditDetailView: View {
                 onPlay: (fromSong != nil && toSong != nil) ? {
                     saveCurrentRecipe(banner: "Receita salva — tocando a prévia")
                     if let a = fromSong, let b = toSong { player.startTransitionPreview(from: a, to: b) }
-                } : nil
+                } : nil,
+                // Arrastar as ondas ajusta quando A sai e quando B entra (em compassos inteiros, encaixados na grade)
+                startOffsetBars: mixStartOffsetBars,
+                entryOffsetBars: entryOffsetBars,
+                onChangeOffsets: { a, b in
+                    mixStartOffsetBars = a
+                    entryOffsetBars = b
+                }
             )
             StudioTrackRow(
                 coverArt: entry.toCoverArt, title: entry.toTitle, artist: entry.toArtist,
@@ -726,26 +738,28 @@ struct TransitionAuditDetailView: View {
             }
             .padding(.top, 4)
             VStack(spacing: 0) {
-                StudioParamRow(
-                    color: Color(red: 0.36, green: 0.72, blue: 0.95), title: "Volume",
-                    selection: $volumeCurve, valueLabel: volumeCurve == .auto ? effVolume.title : volumeCurve.title,
-                    options: AutomixVolumeCurve.allCases.map { ($0, $0.title) }
-                )
-                StudioParamRow(
-                    color: Color(red: 1.0, green: 0.80, blue: 0.22), title: "EQ",
-                    selection: $eqStyle, valueLabel: eqStyle == .auto ? effEQ.title : eqStyle.title,
-                    options: AutomixEQStyle.allCases.map { ($0, $0.title) }
-                )
-                StudioParamRow(
-                    color: Color(red: 0.90, green: 0.56, blue: 0.92), title: "Filtrar",
-                    selection: $filterStyle, valueLabel: filterStyle == .auto ? effFilter.title : filterStyle.title,
-                    options: AutomixFilterStyle.allCases.map { ($0, $0.title) }
-                )
-                StudioParamRow(
-                    color: Color.white.opacity(0.8), title: "Efeitos",
-                    selection: $reverbChoice, valueLabel: reverbChoice.title,
-                    options: TransitionReverbChoice.allCases.map { ($0, $0.title) }
-                )
+                StudioParamRow(color: StudioParam.volume.color, title: "Volume",
+                               valueLabel: volumeCurve == .auto ? effVolume.title : volumeCurve.title) { paramSheet = .volume }
+                StudioParamRow(color: StudioParam.eq.color, title: "EQ",
+                               valueLabel: eqStyle == .auto ? effEQ.title : eqStyle.title) { paramSheet = .eq }
+                StudioParamRow(color: StudioParam.filter.color, title: "Filtrar",
+                               valueLabel: filterStyle == .auto ? effFilter.title : filterStyle.title) { paramSheet = .filter }
+                StudioParamRow(color: StudioParam.effects.color, title: "Efeitos",
+                               valueLabel: reverbChoice.title) { paramSheet = .effects }
+                // Loop ainda não existe no motor de áudio: fica em cinza, como lembrete
+                StudioParamRow(color: Color.orange, title: "Loop", valueLabel: "Em breve", enabled: false, badge: "Futuro")
+                Toggle(isOn: $beatMatch) {
+                    Text("Match de beats").font(.subheadline).foregroundStyle(.white)
+                }
+                .tint(Color(red: 0.12, green: 0.88, blue: 0.42))
+                .padding(.vertical, 8)
+                Text(beatMatch
+                     ? "Acerta o andamento das duas faixas (beatmatch) quando o BPM permite."
+                     : "Desligado: as faixas se misturam sem acertar o andamento, só com crossfade.")
+                    .font(.caption)
+                    .foregroundStyle(theme.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 6)
             }
             .padding(.horizontal, 4)
         }
@@ -819,6 +833,7 @@ struct TransitionAuditDetailView: View {
             eqStyle = saved.eqStyle
             filterStyle = saved.filterStyle
             reverbChoice = saved.reverbChoice
+            beatMatch = saved.beatMatch != false
             mixStartOffsetBars = saved.mixStartOffsetBars
             entryOffsetBars = saved.entryOffsetBars
             note = saved.note
@@ -842,6 +857,7 @@ struct TransitionAuditDetailView: View {
         eqStyle = .auto
         filterStyle = .auto
         reverbChoice = .auto
+        beatMatch = true
         mixStartOffsetBars = 0
         entryOffsetBars = 0
         note = ""
@@ -870,7 +886,8 @@ struct TransitionAuditDetailView: View {
             mixStartOffsetBars: mixStartOffsetBars,
             entryOffsetBars: entryOffsetBars,
             note: note.trimmingCharacters(in: .whitespacesAndNewlines),
-            updatedAt: Date()
+            updatedAt: Date(),
+            beatMatch: beatMatch ? nil : false
         )
         auditStore.saveOverride(model, entryId: entry?.id)
         player.reprepareCurrentPairIfMatching(from: fromSongId, to: toSongId)

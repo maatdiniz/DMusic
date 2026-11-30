@@ -1362,14 +1362,19 @@ final class AudioPlayerManager {
             }
             self.previewEngine = engine
 
-            // Começa 2 compassos antes da zona de mixagem, parado, arma a entrada de B e só então toca
+            // Começa um pouco antes do que aparece da música na tela do editor (a janela mostra 0,3 da duração da mixagem
+            // antes da zona): no mínimo 2 compassos antes, e sempre 1 compasso além da borda esquerda. Fica parado, arma
+            // a entrada de B e só então toca.
             let barSecA = 240.0 / max(plan.trackA.bpm, 60.0)
-            let start = max(0, plan.trackA.mixStartSec - 2.0 * barSecA)
+            let mixBars = Double(plan.mix.bars ?? max(2, Int(((plan.trackA.mixEndSec - plan.trackA.mixStartSec) / barSecA).rounded())))
+            let leadBars = max(2.0, ceil(0.30 * mixBars) + 1.0)
+            let start = max(0, plan.trackA.mixStartSec - leadBars * barSecA)
             engine.startPlaying(file: fileA, songId: songA.id, startAtSec: start, autoplay: false)
             _ = await engine.prepareIncoming(fileB: fileB, songId: songB.id, plan: plan)
             guard !Task.isCancelled, self.previewEngine === engine else { return }
             engine.resume()
             self.previewState = .playing
+
         }
     }
 
@@ -1555,6 +1560,17 @@ final class AudioPlayerManager {
                 plan.mix.bars = bars
                 plan.mix.durationSec = max(2.0, (newEnd - newStart) / rateA)
             }
+        }
+
+        // Match de beats desligado na receita do par: crossfade sem acertar o andamento (sem rampa de BPM nem
+        // travamento de fase), como o plano "fade" do servidor para faixas de BPM distante.
+        if pairOverride?.beatMatch == false, plan.transitionType == "beatmatch" {
+            plan.transitionType = "fade"
+            plan.sync = SyncConfig(targetRateA: 1.0, initialRateB: 1.0, rampDurationSec: 0)
+            plan.trackA.rampStartSec = plan.trackA.mixStartSec
+            let end = min(max(plan.trackA.mixStartSec + 4.5, min(plan.trackA.mixEndSec, plan.trackA.mixStartSec + 10.0)), maxEnd)
+            plan.trackA.mixEndSec = max(end, plan.trackA.mixStartSec + 2.0)
+            plan.mix.durationSec = plan.trackA.mixEndSec - plan.trackA.mixStartSec
         }
         return plan
     }

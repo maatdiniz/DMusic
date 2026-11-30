@@ -15,6 +15,9 @@ struct StudioPreset: Identifiable {
         StudioPreset(id: "overlap", title: "Sobrepor", volume: .overlap, eq: .centerBassSwap, filter: .none),
         StudioPreset(id: "fade", title: "Fade", volume: .smoothCrossfade, eq: .bassFadeOut, filter: .none),
         StudioPreset(id: "cut", title: "Corte seco", volume: .cutInOffbeatOut, eq: .instantBassSwap, filter: .none),
+        StudioPreset(id: "dissolve", title: "Dissolver", volume: .smoothCrossfade, eq: .longBassCut, filter: .none),
+        StudioPreset(id: "emerge", title: "Surgir", volume: .fadeInFadeOut, eq: .startBassSwap, filter: .none),
+        StudioPreset(id: "crescendo", title: "Crescendo", volume: .fadeInCutOut, eq: .endBassSwap, filter: .none),
         StudioPreset(id: "center", title: "Corte central", volume: .centerCut, eq: .quickBassCut, filter: .none),
         StudioPreset(id: "quick", title: "Saída rápida", volume: .crossfadeQuickOut, eq: .quickBassCut, filter: .none)
     ]
@@ -65,36 +68,175 @@ struct StudioPresetBar: View {
     }
 }
 
-/// Linha de parâmetro com a cor da curva correspondente no gráfico (azul = volume, amarelo = EQ, rosa = filtro).
-struct StudioParamRow<Value: Hashable>: View {
+/// Parâmetros editáveis em folhas deslizantes (Volume, EQ, Filtrar, Efeitos).
+enum StudioParam: Int, CaseIterable, Identifiable {
+    case volume, eq, filter, effects
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .volume: return "Volume"
+        case .eq: return "EQ"
+        case .filter: return "Filtrar"
+        case .effects: return "Efeitos"
+        }
+    }
+
+    /// Mesma cor da curva correspondente no gráfico (azul = volume, amarelo = EQ, rosa = filtro).
+    var color: Color {
+        switch self {
+        case .volume: return Color(red: 0.36, green: 0.72, blue: 0.95)
+        case .eq: return Color(red: 1.0, green: 0.80, blue: 0.22)
+        case .filter: return Color(red: 0.90, green: 0.56, blue: 0.92)
+        case .effects: return Color.white.opacity(0.8)
+        }
+    }
+}
+
+/// Linha de parâmetro com a cor da curva no gráfico. Toque abre a folha de opções.
+struct StudioParamRow: View {
     let color: Color
     let title: String
-    @Binding var selection: Value
     let valueLabel: String
-    let options: [(value: Value, label: String)]
+    var enabled = true
+    var badge: String? = nil
+    var action: () -> Void = {}
     @Environment(\.appTheme) private var theme
 
     var body: some View {
-        HStack(spacing: 12) {
-            Capsule().fill(color).frame(width: 3, height: 18)
-            Text(title).font(.subheadline).foregroundStyle(.white)
-            Spacer()
-            Menu {
-                ForEach(options, id: \.value) { opt in
-                    Button {
-                        selection = opt.value
-                    } label: {
-                        if opt.value == selection { Label(opt.label, systemImage: "checkmark") } else { Text(opt.label) }
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Capsule().fill(color.opacity(enabled ? 1 : 0.4)).frame(width: 3, height: 18)
+                Text(title).font(.subheadline).foregroundStyle(.white.opacity(enabled ? 1 : 0.4))
+                if let badge {
+                    Text(badge)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.5))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.white.opacity(0.08), in: Capsule())
+                }
+                Spacer()
+                HStack(spacing: 6) {
+                    Text(valueLabel).font(.subheadline.weight(.medium)).foregroundStyle(theme.secondaryText.opacity(enabled ? 1 : 0.5)).lineLimit(1)
+                    if enabled {
+                        Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(theme.secondaryText)
                     }
                 }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(valueLabel).font(.subheadline.weight(.medium)).foregroundStyle(theme.secondaryText).lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(theme.secondaryText)
-                }
+            }
+            .padding(.vertical, 9)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+    }
+}
+
+/// Folha de opções com um parâmetro por página; deslize para os lados para passar de Volume a EQ, Filtrar e Efeitos.
+struct StudioParamSheet: View {
+    @State var page: StudioParam
+    @Binding var volume: AutomixVolumeCurve
+    @Binding var eq: AutomixEQStyle
+    @Binding var filter: AutomixFilterStyle
+    @Binding var reverb: TransitionReverbChoice
+
+    var body: some View {
+        TabView(selection: $page) {
+            ForEach(StudioParam.allCases) { param in
+                paramPage(param).tag(param)
             }
         }
-        .padding(.vertical, 9)
+        .tabViewStyle(.page(indexDisplayMode: .always))
+        .indexViewStyle(.page(backgroundDisplayMode: .never))
+        .background(Color(white: 0.10).ignoresSafeArea())
+        .presentationDetents([.height(440)])
+        .presentationDragIndicator(.visible)
+        .preferredColorScheme(.dark)
+    }
+
+    private func paramPage(_ param: StudioParam) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Capsule().fill(param.color).frame(width: 3, height: 18)
+                Text(param.title).font(.headline)
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 26)
+            .padding(.bottom, 8)
+            Divider().opacity(0.4)
+            ScrollView {
+                switch param {
+                case .volume: options(AutomixVolumeCurve.allCases.map { ($0, $0.title) }, selection: $volume)
+                case .eq: options(AutomixEQStyle.allCases.map { ($0, $0.title) }, selection: $eq)
+                case .filter: options(AutomixFilterStyle.allCases.map { ($0, $0.title) }, selection: $filter)
+                case .effects: options(TransitionReverbChoice.allCases.map { ($0, $0.title) }, selection: $reverb)
+                }
+            }
+            .padding(.bottom, 34)   // espaço para os pontos de página
+        }
+    }
+
+    private func options<V: Hashable>(_ list: [(V, String)], selection: Binding<V>) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(list.enumerated()), id: \.offset) { _, option in
+                Button {
+                    selection.wrappedValue = option.0
+                } label: {
+                    HStack {
+                        Text(option.1).font(.subheadline).foregroundStyle(.white)
+                        Spacer()
+                        if option.0 == selection.wrappedValue {
+                            Image(systemName: "checkmark").font(.subheadline.weight(.semibold)).foregroundStyle(Color(red: 0.12, green: 0.88, blue: 0.42))
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 13)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+/// Folha da duração: botões de 2, 4, 8 e 16 compassos (ou automático).
+struct StudioDurationSheet: View {
+    let choice: AutomixDurationChoice
+    let onSelect: (AutomixDurationChoice) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(AutomixDurationChoice.allCases) { option in
+                        Button {
+                            onSelect(option)
+                            dismiss()
+                        } label: {
+                            Text(option == .auto ? "Automático" : "\(option.rawValue) compassos")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(option == choice ? Color.black : Color.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 11)
+                                .background(option == choice ? Color.white : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 20)
+            }
+            Text("Escolha a duração da transição das faixas.")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.55))
+                .padding(.horizontal, 20)
+        }
+        .padding(.top, 28)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color(white: 0.10).ignoresSafeArea())
+        .presentationDetents([.height(170)])
+        .presentationDragIndicator(.visible)
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -141,11 +283,21 @@ struct TransitionStudioCanvas: View {
     let onChooseDuration: (AutomixDurationChoice) -> Void
     /// Inicia a prévia (o canvas troca o botão por parar e mostra a agulha enquanto ela toca).
     let onPlay: (() -> Void)?
+    /// Deslocamentos atuais (em compassos inteiros) do ponto de saída de A e do ponto de entrada de B, e a função que os
+    /// altera quando você arrasta uma das ondas.
+    var startOffsetBars: Int = 0
+    var entryOffsetBars: Int = 0
+    var onChangeOffsets: ((Int, Int) -> Void)? = nil
 
     @Environment(AudioPlayerManager.self) private var player
     @State private var spectralA: TrackSpectralData?
     @State private var spectralB: TrackSpectralData?
     @State private var missingFiles = false
+    @State private var showDurationSheet = false
+    @State private var canvasWidth: CGFloat = 0
+    /// Offsets no começo do arrasto e a onda arrastada (A em cima, B embaixo).
+    @State private var dragBase: (a: Int, b: Int, lane: Int)?
+    @State private var tracker = NeedleTracker()
 
     /// A prévia em andamento é desta transição (A → B)?
     private var previewActive: Bool {
@@ -166,10 +318,20 @@ struct TransitionStudioCanvas: View {
         ZStack {
             Canvas { ctx, size in draw(ctx, size) }
                 .frame(height: laneHeight * 2 + laneGap)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { canvasWidth = $0 }
+                // Arrastar as ondas ajusta quando uma sai e a outra entra (simultâneo: a rolagem da tela continua valendo)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 8)
+                        .onChanged { value in
+                            guard abs(value.translation.width) > abs(value.translation.height) || dragBase != nil else { return }
+                            handleDrag(value)
+                        }
+                        .onEnded { _ in dragBase = nil }
+                )
 
             // Agulha da prévia: passa antes da zona da mixagem, pelas barras dela e segue com a faixa B até parar
             if previewActive, player.previewState == .playing {
-                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { _ in
                     Canvas { ctx, size in drawNeedle(ctx, size) }
                 }
                 .frame(height: laneHeight * 2 + laneGap)
@@ -197,14 +359,8 @@ struct TransitionStudioCanvas: View {
 
             VStack {
                 Spacer()
-                Menu {
-                    ForEach(AutomixDurationChoice.allCases) { choice in
-                        Button {
-                            onChooseDuration(choice)
-                        } label: {
-                            if choice == durationChoice { Label(choice.title, systemImage: "checkmark") } else { Text(choice.title) }
-                        }
-                    }
+                Button {
+                    showDurationSheet = true
                 } label: {
                     HStack(spacing: 6) {
                         Text("\(bars) compassos").font(.subheadline.weight(.medium))
@@ -215,6 +371,7 @@ struct TransitionStudioCanvas: View {
                     .padding(.vertical, 10)
                     .background(Color(white: 0.16).opacity(0.94), in: Capsule())
                 }
+                .buttonStyle(.plain)
                 .offset(y: 18)
             }
         }
@@ -228,6 +385,10 @@ struct TransitionStudioCanvas: View {
             }
         }
         .task(id: entry.id) { await loadSpectra() }
+        .sheet(isPresented: $showDurationSheet) {
+            StudioDurationSheet(choice: durationChoice, onSelect: onChooseDuration)
+        }
+        .onChange(of: previewActive) { _, active in if active { tracker.reset() } }
         .padding(.bottom, 14)
     }
 
@@ -241,27 +402,88 @@ struct TransitionStudioCanvas: View {
         missingFiles = (spectralA == nil || spectralB == nil)
     }
 
+    // MARK: Pontos de saída/entrada (com os deslocamentos em compassos)
+
+    private var barSecA: Double { 240.0 / max(entry.bpmA, 65.0) }
+    private var barSecB: Double { 240.0 / max(entry.bpmB, 65.0) }
+    /// Posição em A onde a mixagem começa (saída de A) e em B onde B entra, já com os deslocamentos.
+    private var startA: Double { entry.mixStartSecA + Double(startOffsetBars) * barSecA }
+    private var startB: Double { entry.entrySecB + Double(entryOffsetBars) * barSecB }
+
+    /// Arrastar uma onda desloca o ponto de saída (A) ou de entrada (B) em compassos inteiros, encaixando na grade de
+    /// batidas: o 1 de cada compasso sempre cai alinhado com o início da zona da mixagem.
+    private func handleDrag(_ value: DragGesture.Value) {
+        guard let onChangeOffsets, canvasWidth > 0 else { return }
+        if dragBase == nil {
+            let lane = value.startLocation.y < laneHeight + laneGap / 2 ? 0 : 1
+            dragBase = (startOffsetBars, entryOffsetBars, lane)
+        }
+        guard let base = dragBase else { return }
+        // Arrastar a onda para a direita mostra um trecho mais antigo na zona da mixagem (ponto mais cedo)
+        let draggedBars = Double(value.translation.width / canvasWidth) * (pMax - pMin) * Double(bars)
+        let delta = -Int(draggedBars.rounded())
+        if base.lane == 0 {
+            let minOffset = Int(ceil((2 * barSecA - entry.mixStartSecA) / barSecA))
+            let maxOffset = Int(floor((Double(entry.fromSong?.duration ?? 600) - 8 - entry.mixStartSecA) / barSecA))
+            let next = min(max(base.a + delta, minOffset), max(minOffset, maxOffset))
+            if next != startOffsetBars {
+                UISelectionFeedbackGenerator().selectionChanged()
+                onChangeOffsets(next, entryOffsetBars)
+            }
+        } else {
+            let minOffset = Int(ceil(-entry.entrySecB / barSecB))
+            let maxOffset = Int(floor((Double(entry.toSong?.duration ?? 600) - 8 - entry.entrySecB) / barSecB))
+            let next = min(max(base.b + delta, minOffset), max(minOffset, maxOffset))
+            if next != entryOffsetBars {
+                UISelectionFeedbackGenerator().selectionChanged()
+                onChangeOffsets(startOffsetBars, next)
+            }
+        }
+    }
+
     // MARK: Agulha da prévia
 
-    private func drawNeedle(_ ctx: GraphicsContext, _ size: CGSize) {
-        guard let snap = player.previewSnapshot() else { return }
-        let barSecA = 240.0 / max(entry.bpmA, 65.0)
-        let barSecB = 240.0 / max(entry.bpmB, 65.0)
+    /// Posição da agulha em progresso da transição (mesma escala da onda desenhada). Usa a posição de A enquanto ela é o
+    /// deck principal; quando B assume, continua de onde a agulha estava pela posição de B (sem saltar). O movimento
+    /// avança com a velocidade da faixa e só é corrigido de leve em direção à leitura do motor, que anda em degraus:
+    /// a agulha sai contínua mesmo que a leitura oscile.
+    private func needleProgress() -> Double? {
+        guard let snap = player.previewSnapshot() else { return nil }
         let spanA = Double(bars) * barSecA
         let spanB = Double(bars) * barSecB
-        // Mesma escala da onda desenhada: A até a faixa B assumir o deck principal; depois a posição de B
-        let p = snap.songIdA == entry.toSongId
-            ? (snap.timeA - entry.entrySecB) / spanB
-            : (snap.timeA - entry.mixStartSecA) / spanA
-        let clamped = min(max(p, pMin), pMax)
-        let x = CGFloat((clamped - pMin) / (pMax - pMin)) * size.width
+        let target: Double
+        let velocity: Double          // progresso por segundo de relógio
+        if snap.songIdA == entry.toSongId {
+            if tracker.promoP == nil {
+                tracker.promoP = tracker.displayed ?? 0
+                tracker.promoTime = snap.timeA
+            }
+            target = (tracker.promoP ?? 0) + (snap.timeA - tracker.promoTime) / spanB
+            velocity = Double(snap.rateA) / spanB
+        } else {
+            tracker.promoP = nil
+            target = (snap.timeA - startA) / spanA
+            velocity = Double(snap.rateA) / spanA
+        }
+        return tracker.advance(target: target, velocity: velocity, now: CACurrentMediaTime())
+    }
+
+    /// Agulha igual à do espectrograma da tela de reprodução, discreta e no azul do ícone do app: um fio fino com um
+    /// pequeno marcador no topo, sem neon nem piscar (para não pesar nesta tela).
+    private func drawNeedle(_ ctx: GraphicsContext, _ size: CGSize) {
+        guard let p = needleProgress(), p <= pMax else { return }   // ao passar do fim da tela a agulha some e a faixa B segue
+        let blue = Color(red: 0.23, green: 0.51, blue: 0.96)
+        let x = CGFloat((max(p, pMin) - pMin) / (pMax - pMin)) * size.width
         var line = Path()
         line.move(to: CGPoint(x: x, y: 0))
         line.addLine(to: CGPoint(x: x, y: size.height))
-        for (width, alpha) in [(10.0, 0.10), (6.0, 0.22), (3.5, 0.45)] {
-            ctx.stroke(line, with: .color(.white.opacity(alpha)), style: StrokeStyle(lineWidth: width, lineCap: .round))
-        }
-        ctx.stroke(line, with: .color(.white), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+        ctx.stroke(line, with: .color(blue), lineWidth: 2.0)
+        var tri = Path()
+        tri.move(to: CGPoint(x: x - 5, y: 0))
+        tri.addLine(to: CGPoint(x: x + 5, y: 0))
+        tri.addLine(to: CGPoint(x: x, y: 6))
+        tri.closeSubpath()
+        ctx.fill(tri, with: .color(blue))
     }
 
     // MARK: Desenho
@@ -284,12 +506,11 @@ struct TransitionStudioCanvas: View {
         let laneA = CGRect(x: 0, y: 0, width: w, height: laneHeight)
         let laneB = CGRect(x: 0, y: laneHeight + laneGap, width: w, height: laneHeight)
 
-        let barSecA = 240.0 / max(entry.bpmA, 65.0)
-        let barSecB = 240.0 / max(entry.bpmB, 65.0)
         let spanA = Double(bars) * barSecA
         let spanB = Double(bars) * barSecB
-        drawWave(ctx, lane: laneA, data: spectralA) { p in entry.mixStartSecA + p * spanA }
-        drawWave(ctx, lane: laneB, data: spectralB) { p in entry.entrySecB + p * spanB }
+        let originA = startA, originB = startB
+        drawWave(ctx, lane: laneA, data: spectralA) { p in originA + p * spanA }
+        drawWave(ctx, lane: laneB, data: spectralB) { p in originB + p * spanB }
 
         // Curvas (só dentro da janela da transição)
         let cut = min(cutDb, -1)
@@ -429,5 +650,38 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         viewControllers.count > 1
+    }
+}
+
+
+/// Estado do cálculo da agulha entre quadros: ponto de entrega de A para B e suavização. É uma classe de propósito:
+/// o desenho precisa guardar valores sem invalidar a tela.
+final class NeedleTracker {
+    var promoP: Double?
+    var promoTime: Double = 0
+    private(set) var displayed: Double?
+    private var lastNow: CFTimeInterval = 0
+
+    func reset() {
+        promoP = nil
+        promoTime = 0
+        displayed = nil
+    }
+
+    /// Avança a posição mostrada com a velocidade informada e a aproxima de leve da medida (sem recuar). Se a medida
+    /// se afasta muito (troca de faixa, seek), acompanha direto.
+    func advance(target: Double, velocity: Double, now: CFTimeInterval) -> Double {
+        guard let current = displayed else {
+            displayed = target
+            lastNow = now
+            return target
+        }
+        let dt = min(max(now - lastNow, 0), 0.05)
+        lastNow = now
+        var next = current + velocity * dt
+        next += (target - next) * min(1, 6 * dt)
+        if abs(target - next) > 0.2 { next = target }
+        displayed = max(current, next)
+        return displayed ?? target
     }
 }

@@ -197,7 +197,9 @@ def regularize_grid(
                 "grid_residual_ms": round(rms * 1000, 1), "phase_shift_ms": 0.0}
 
     # Grade cobrindo a faixa inteira: k vai do primeiro t ≥ 0 ao último t < duração
-    k_min = int(np.ceil((0.0 - t0) / period))
+    # Uma batida a mais antes do zero: com o deslocamento de fase de alguns ms, a primeira batida (e o compasso 1) que
+    # cai quase em 0 s voltava a ser positiva e era descartada, o que fazia o compasso 1 começar no segundo compasso.
+    k_min = int(np.ceil((0.0 - t0) / period)) - 1
     k_max = int(np.floor((duration - 0.01 - t0) / period))
     ks = np.arange(k_min, k_max + 1)
     grid = t0 + ks * period

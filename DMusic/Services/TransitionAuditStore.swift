@@ -132,6 +132,8 @@ nonisolated struct TransitionOverride: Codable, Identifiable, Hashable, Sendable
     var entryOffsetBars: Int
     var note: String
     var updatedAt: Date
+    /// Match de beats: `false` desliga o acerto de andamento (crossfade sem rampa de BPM); `nil` = automático (ligado).
+    var beatMatch: Bool? = nil
 
     static func pairKey(from idA: String, to idB: String) -> String {
         "\(idA)->\(idB)"
@@ -146,6 +148,7 @@ nonisolated struct TransitionOverride: Codable, Identifiable, Hashable, Sendable
             || reverbChoice != .auto
             || mixStartOffsetBars != 0
             || entryOffsetBars != 0
+            || beatMatch == false
     }
 
     /// Resumo curto das personalizações ativas para exibição em listas.
@@ -286,7 +289,8 @@ final class TransitionAuditStore {
             mixStartOffsetBars: 0,
             entryOffsetBars: 0,
             note: existing?.note ?? "",
-            updatedAt: Date()
+            updatedAt: Date(),
+            beatMatch: entry.transitionType == "beatmatch" ? nil : false
         )
     }
 
