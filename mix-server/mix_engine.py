@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -83,6 +84,20 @@ def init_db() -> None:
             ):
                 if col not in cols:
                     conn.execute(f"ALTER TABLE tracks ADD COLUMN {col} {ddl}")
+            # Aprendizado: transições que o usuário marcou como perfeitas (e a receita exata que tocou)
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS transition_feedback (
+                    a_id TEXT NOT NULL,
+                    b_id TEXT NOT NULL,
+                    verdict TEXT NOT NULL,
+                    recipe_json TEXT NOT NULL,
+                    features_json TEXT NOT NULL,
+                    ts REAL NOT NULL,
+                    PRIMARY KEY (a_id, b_id)
+                )
+                """
+            )
             conn.commit()
         finally:
             conn.close()
@@ -589,6 +604,7 @@ def _choose_mix_effects(
     mix_bars: int,
     energy_a: float,
     energy_b: float,
+    cut_mode: bool = False,
 ) -> Tuple[str, str, str, bool, float]:
     """
     Seleciona inteligentemente:
@@ -601,14 +617,19 @@ def _choose_mix_effects(
     if not is_beatmatch:
         return ("crossfade_quick_out", "center_bass_swap", "final_noise_out", True, 0.50)
 
+    if cut_mode:
+        # Corte seco: B entra em volume cheio e com o grave já no lugar (sem fade-in nem filtro), encaixada na batida de A;
+        # as duas se somam até o fim e A sai num fade curto que termina ENTRE duas batidas (nunca em cima de um bumbo).
+        return ("cut_in_offbeat_out", "instant_bass_swap", "none", False, 0.02)
+
     if mix_bars == 2:
-        return ("fade_in_1bar_cut_out", "quick_bass_cut", "hp_out", False, 0.50)
+        return ("fade_in_1bar_cut_out", "quick_bass_cut", "none", False, 0.50)
 
     # B entra só com voz/build-up e a batida dela chega no fim: Sobrepor com a troca de graves no fim (0.82),
     # quando o grave de B finalmente aparece. (Antes era "fade_in_cut_out", que o app reescrevia para "overlap".)
     is_vocal_teaser_to_beat_drop = (beat_b_during < 0.45 and beat_b_at_drop >= 0.48)
     if is_vocal_teaser_to_beat_drop:
-        return ("overlap", "end_bass_swap", "partial_hp_out", False, 0.82)
+        return ("overlap", "end_bass_swap", "none", False, 0.82)
 
     # "Sobrepor" é a curva padrão do app (B sobe cedo, convivência, A sai em cosseno no último terço);
     # vozes simultâneas são tratadas pelo EQ de 3 bandas abaixo, não por corte de volume.
@@ -621,17 +642,18 @@ def _choose_mix_effects(
     else:
         eq_style = "center_bass_swap"
 
-    if c_score == 0.0:
-        filter_style = "lp_in_hp_out"
-    elif voc_a and not voc_b:
-        filter_style = "partial_hp_out"
-    elif sec_a in ("outro", "break", "bridge") and energy_a > energy_b + 0.18:
-        filter_style = "hp_in_lp_out"
-    else:
-        filter_style = "hp_in_hp_out"
+    # Sem filtros por padrão: nada de abafar a entrada nem a saída (a B entra com o grave suprimido, sem passa-alta/baixa)
+    filter_style = "none"
 
     reverb_tail = (filter_style == "final_noise_out")
     return (volume_curve, eq_style, filter_style, reverb_tail, 0.50)
+
+
+def _is_cut_candidate(diff_pct: float, c_score: float, beat_a: float, beat_b: float, voc_a: bool, voc_b: bool) -> bool:
+    """Batidas muito parecidas: andamentos a até 2,5% e bumbo forte nas duas pontas, sem voz nas duas ao mesmo tempo.
+    Nesses casos vale mais um corte seco encaixado do que uma mistura longa com fade e filtros. O tom não barra o corte:
+    a sobreposição dura pouco mais de um compasso e o grave de A sai na hora da entrada de B."""
+    return diff_pct <= 0.025 and beat_a >= 0.54 and beat_b >= 0.54 and not (voc_a and voc_b)
 
 
 def _collect_exit_candidates_a(
@@ -917,7 +939,133 @@ def _collect_entry_candidates_b(
     return pass2 or pass1
 
 
-def compute_transition(track_a: dict, track_b: dict, bars_override: Optional[int] = None) -> dict:
+# ---------------------------------------------------------------------------------------------------------------
+# Aprendizado por exemplos (vizinhos mais próximos): cada transição marcada como "perfeita" guarda as características
+# do par (andamento, tom, energia, vibe) e a receita que tocou. Quando um par novo é muito parecido com um exemplo
+# aprovado, o plano reaproveita a receita (duração, curva de volume, EQ, filtro).
+# ---------------------------------------------------------------------------------------------------------------
+
+_VALID_RECIPE_BARS = (2, 4, 8, 16)
+_NEIGHBOR_MAX_DISTANCE = 0.12
+
+
+def _vibe_cosine(track_a: dict, track_b: dict) -> Optional[float]:
+    try:
+        va = json.loads(track_a.get("vibe_json") or "[]")
+        vb = json.loads(track_b.get("vibe_json") or "[]")
+    except Exception:
+        return None
+    if not va or len(va) != len(vb):
+        return None
+    dot = sum(float(x) * float(y) for x, y in zip(va, vb))
+    na = math.sqrt(sum(float(x) ** 2 for x in va))
+    nb = math.sqrt(sum(float(y) ** 2 for y in vb))
+    if na <= 0 or nb <= 0:
+        return None
+    return dot / (na * nb)
+
+
+def pair_features(track_a: dict, track_b: dict) -> dict:
+    """Características do par que não dependem do ponto de mixagem escolhido."""
+    bpm_a = float(track_a.get("bpm") or 0.0)
+    bpm_b = float(track_b.get("bpm") or 0.0)
+    eff_b = min([bpm_b, bpm_b * 2.0, bpm_b * 0.5], key=lambda c: abs(c - bpm_a) / max(bpm_a, 1e-6)) if bpm_a > 0 else bpm_b
+    return {
+        "bpm_a": bpm_a,
+        "diff_pct": abs(eff_b - bpm_a) / max(bpm_a, 1e-6),
+        "c_score": _camelot_score(track_a.get("camelot", ""), track_b.get("camelot", "")),
+        "energy_a": float(track_a["energy"] if track_a.get("energy") is not None else 0.5),
+        "energy_b": float(track_b["energy"] if track_b.get("energy") is not None else 0.5),
+        "vibe_cos": _vibe_cosine(track_a, track_b),
+    }
+
+
+def _feature_distance(f1: dict, f2: dict) -> float:
+    """Distância 0…1 entre dois pares (média ponderada das diferenças normalizadas nas características disponíveis)."""
+    parts = [
+        (0.30, min(abs(f1["diff_pct"] - f2["diff_pct"]) / 0.05, 1.0)),
+        (0.20, abs(f1["c_score"] - f2["c_score"]) / 35.0),
+        (0.15, abs(f1["energy_a"] - f2["energy_a"])),
+        (0.15, abs(f1["energy_b"] - f2["energy_b"])),
+        (0.10, min(abs(f1["bpm_a"] - f2["bpm_a"]) / 30.0, 1.0)),
+    ]
+    if f1.get("vibe_cos") is not None and f2.get("vibe_cos") is not None:
+        parts.append((0.20, min(abs(f1["vibe_cos"] - f2["vibe_cos"]) / 0.5, 1.0)))
+    total_w = sum(w for w, _ in parts)
+    return sum(w * d for w, d in parts) / max(total_w, 1e-6)
+
+
+def record_feedback(a_id: str, b_id: str, verdict: str, recipe: dict) -> dict:
+    """Guarda (ou atualiza) o veredito do usuário sobre a transição A→B e a receita que tocou."""
+    ta, tb = get_track(a_id), get_track(b_id)
+    if not ta or not tb:
+        raise ValueError("faixas não analisadas")
+    feats = pair_features(ta, tb)
+    with _db_lock:
+        conn = _connect_mix()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO transition_feedback (a_id, b_id, verdict, recipe_json, features_json, ts) VALUES (?,?,?,?,?,?)",
+                (a_id, b_id, verdict, json.dumps(recipe), json.dumps(feats), time.time()),
+            )
+            conn.commit()
+            total = conn.execute("SELECT COUNT(*) FROM transition_feedback WHERE verdict = 'approved'").fetchone()[0]
+        finally:
+            conn.close()
+    return {"approved_examples": int(total)}
+
+
+def _approved_examples() -> List[dict]:
+    try:
+        with _db_lock:
+            conn = _connect_mix()
+            try:
+                rows = conn.execute("SELECT a_id, b_id, recipe_json, features_json FROM transition_feedback WHERE verdict = 'approved'").fetchall()
+            finally:
+                conn.close()
+    except sqlite3.Error:
+        # O aprendizado nunca pode impedir o plano de sair (tabela ausente, banco ocupado…)
+        return []
+    out = []
+    for r in rows:
+        try:
+            out.append({"a_id": r["a_id"], "b_id": r["b_id"], "recipe": json.loads(r["recipe_json"]), "features": json.loads(r["features_json"])})
+        except Exception:
+            continue
+    return out
+
+
+def _learned_recipe(track_a: dict, track_b: dict) -> Optional[dict]:
+    """Receita do exemplo aprovado mais parecido (ou do mesmo par), se for parecido o bastante."""
+    examples = _approved_examples()
+    if not examples:
+        return None
+    feats = pair_features(track_a, track_b)
+    best, best_d = None, 9.0
+    for ex in examples:
+        if ex["a_id"] == track_a.get("id") and ex["b_id"] == track_b.get("id"):
+            best, best_d = ex, 0.0
+            break
+        d = _feature_distance(feats, ex["features"])
+        if d < best_d:
+            best, best_d = ex, d
+    if best is None or best_d > _NEIGHBOR_MAX_DISTANCE:
+        return None
+    r = best["recipe"]
+    if int(r.get("bars", 0)) not in _VALID_RECIPE_BARS or not r.get("volume_curve"):
+        return None
+    return {**r, "distance": round(best_d, 3), "from_pair": f"{best['a_id']}->{best['b_id']}"}
+
+
+def compute_transition(track_a: dict, track_b: dict, bars_override: Optional[int] = None, cut_mode: bool = False,
+                       recipe: Optional[dict] = None) -> dict:
+    # Par parecido com uma transição que o usuário marcou como perfeita: reaproveita a receita dela
+    if recipe is None and bars_override is None and not cut_mode:
+        learned = _learned_recipe(track_a, track_b)
+        if learned:
+            plan = compute_transition(track_a, track_b, bars_override=int(learned["bars"]), recipe=learned)
+            plan["learned"] = {"distance": learned["distance"], "from": learned["from_pair"]}
+            return plan
     beats_a = json.loads(track_a.get("beats_json") or "[]")
     beats_b = json.loads(track_b.get("beats_json") or "[]")
     segs_a = json.loads(track_a.get("segments_json") or "[]")
@@ -965,6 +1113,7 @@ def compute_transition(track_a: dict, track_b: dict, bars_override: Optional[int
     best_voc_b = False
     best_beat_b_during = 0.75
     best_beat_b_drop = 0.75
+    best_beat_a = 0.0
 
     for idx_a, score_a, sec_a, beat_a, beat_a_h1, beat_a_h2, sec_at_a in top_a:
         voc_a = _vocal_ratio(db_a[idx_a], db_a[idx_a + mix_bars], segs_a, db_a, bv_a) > 0.35
@@ -1022,6 +1171,7 @@ def compute_transition(track_a: dict, track_b: dict, bars_override: Optional[int
                 best_voc_b = voc_b
                 best_beat_b_during = beat_b_during
                 best_beat_b_drop = beat_b_drop
+                best_beat_a = beat_a
 
     if best_pair is not None:
         idx_a, sec_a, idx_b, sec_b = best_pair
@@ -1040,6 +1190,13 @@ def compute_transition(track_a: dict, track_b: dict, bars_override: Optional[int
         span_a = max(mix_end - mix_start, 2.0)
         span_b = span_a
 
+    # Batidas muito parecidas: refaz o plano como corte seco de 2 compassos (só quando ninguém fixou a duração)
+    if (not cut_mode and recipe is None and bars_override is None and is_beatmatch and best_pair is not None
+            and _is_cut_candidate(diff_pct, c_score, best_beat_a, best_beat_b_during, best_voc_a, best_voc_b)):
+        cut_plan = compute_transition(track_a, track_b, bars_override=8, cut_mode=True)
+        if cut_plan.get("transition_type") == "beatmatch":
+            return cut_plan
+
     vol_curve, eq_style, filter_style, rev_tail, swap_center = _choose_mix_effects(
         is_beatmatch=is_beatmatch,
         c_score=c_score,
@@ -1052,7 +1209,14 @@ def compute_transition(track_a: dict, track_b: dict, bars_override: Optional[int
         mix_bars=mix_bars,
         energy_a=energy_a,
         energy_b=energy_b,
+        cut_mode=cut_mode,
     )
+    if recipe is not None and is_beatmatch:
+        vol_curve = str(recipe.get("volume_curve") or vol_curve)
+        eq_style = str(recipe.get("eq_style") or eq_style)
+        filter_style = str(recipe.get("filter_style") or filter_style)
+        rev_tail = bool(recipe.get("reverb_tail", rev_tail))
+        swap_center = float(recipe.get("bass_swap_at_progress", swap_center))
 
     if not is_beatmatch:
         mix_start_f = round(mix_start, 3)

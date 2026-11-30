@@ -95,6 +95,21 @@ def transition(
     return mix_engine.compute_transition(ta, tb, bars_override=bars if bars in (2, 4, 8, 16) else None)
 
 
+@app.post("/api/transition-feedback")
+def transition_feedback(payload: dict) -> dict:
+    """Veredito do usuário sobre uma transição já tocada: {from, to, verdict, recipe{bars, volume_curve, eq_style, ...}}.
+    Só as aprovadas ("approved") alimentam o aprendizado; as demais ficam guardadas."""
+    a_id, b_id = str(payload.get("from") or ""), str(payload.get("to") or "")
+    verdict = str(payload.get("verdict") or "")
+    recipe = payload.get("recipe") or {}
+    if not a_id or not b_id or verdict not in ("approved", "adjusted", "needs_work"):
+        raise HTTPException(status_code=400, detail="payload inválido")
+    try:
+        return {"status": "ok", **mix_engine.record_feedback(a_id, b_id, verdict, recipe)}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
 @app.post("/api/scan")
 def trigger_scan() -> dict:
     # Scan manual relê todos os JSONs (o worker periódico só lê os alterados)
