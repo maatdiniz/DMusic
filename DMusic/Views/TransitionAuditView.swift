@@ -11,6 +11,13 @@ struct TransitionAuditView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            FlatTopBar(title: "Auditoria de Mix") {
+                FlatTopBarButton(systemImage: "trash", tint: Color(red: 1.0, green: 0.36, blue: 0.38), accessibility: "Limpar") {
+                    if selectedTab == 0 { confirmClearHistory = true } else { confirmClearOverrides = true }
+                }
+                .disabled(selectedTab == 0 ? auditStore.history.isEmpty : auditStore.overrides.isEmpty)
+            }
+
             Picker("Seção", selection: $selectedTab) {
                 Text("Histórico (\(auditStore.history.count))").tag(0)
                 Text("Receitas (\(auditStore.overrides.count))").tag(1)
@@ -27,27 +34,8 @@ struct TransitionAuditView: View {
         }
         .background(theme.sheetBackground.ignoresSafeArea())
         .themedNavigationSurface(theme)
-        .navigationTitle("Auditoria de Mix")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if selectedTab == 0 {
-                    Button(role: .destructive) {
-                        confirmClearHistory = true
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .disabled(auditStore.history.isEmpty)
-                } else {
-                    Button(role: .destructive) {
-                        confirmClearOverrides = true
-                    } label: {
-                        Image(systemName: "trash")
-                    }
-                    .disabled(auditStore.overrides.isEmpty)
-                }
-            }
-        }
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .confirmationDialog(
             "Limpar histórico de transições?",
             isPresented: $confirmClearHistory,
@@ -368,6 +356,18 @@ struct TransitionAuditDetailView: View {
     private var existingOverride: TransitionOverride? { auditStore.override(from: fromSongId, to: toSongId) }
 
     var body: some View {
+        VStack(spacing: 0) {
+        FlatTopBar(title: "Auditar Transição") {
+            Button { saveCurrentRecipe() } label: {
+                Text("Salvar")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .frame(height: 36)
+                    .background(Color(red: 0.04, green: 0.52, blue: 1.0), in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
         ScrollView {
             VStack(spacing: 18) {
                 if let entry {
@@ -387,17 +387,13 @@ struct TransitionAuditDetailView: View {
             .padding(.top, 10)
             .padding(.bottom, 32)
         }
+        }
         .background(theme.sheetBackground.ignoresSafeArea())
         .themedNavigationSurface(theme)
-        .navigationTitle("Auditar Transição")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(true)
+        .toolbar(.hidden, for: .navigationBar)
         .onAppear(perform: loadInitialValuesIfNeeded)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Salvar") { saveCurrentRecipe() }
-                    .font(.subheadline.weight(.semibold))
-            }
-        }
+        .onDisappear { player.stopTransitionPreview() }
         .overlay(alignment: .bottom) {
             if showSavedBanner {
                 HStack(spacing: 8) {
@@ -650,11 +646,11 @@ struct TransitionAuditDetailView: View {
             if let sA = fromSong, let sB = toSong {
                 Button {
                     saveCurrentRecipe()
-                    player.auditionTransition(from: sA, to: sB)
+                    player.startTransitionPreview(from: sA, to: sB)
                 } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "play.circle.fill")
-                        Text("Salvar e Testar Mix Agora")
+                        Text("Salvar e ouvir a prévia")
                             .font(.subheadline.weight(.semibold))
                     }
                     .foregroundStyle(.white)
@@ -714,8 +710,8 @@ struct TransitionAuditDetailView: View {
                 onChooseDuration: { durationChoice = $0 },
                 // A prévia toca a receita salva: salva o que está na tela e abre a transição no ponto da mixagem
                 onPlay: (fromSong != nil && toSong != nil) ? {
-                    saveCurrentRecipe(banner: "Receita salva — tocando a transição")
-                    if let a = fromSong, let b = toSong { player.auditionTransition(from: a, to: b) }
+                    saveCurrentRecipe(banner: "Receita salva — tocando a prévia")
+                    if let a = fromSong, let b = toSong { player.startTransitionPreview(from: a, to: b) }
                 } : nil
             )
             StudioTrackRow(

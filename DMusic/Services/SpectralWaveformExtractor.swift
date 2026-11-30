@@ -6,7 +6,8 @@ import Accelerate
 nonisolated struct SpectralColumn: Sendable {
     let low: UInt8   // 20–250 Hz (Graves / Bumbos)
     let mid: UInt8   // 250–2500 Hz (Médios / Vocais)
-    let high: UInt8  // 2500–16000 Hz (Agudos / Hi-hats)
+    let high: UInt8  // 2500–6000 Hz (Presença / caixa, palmas, consoantes)
+    let air: UInt8   // 6000–16000 Hz (Ar / chimbais)
 }
 
 /// Dados pré-processados de uma faixa para renderização a 60 FPS no Espectrograma estilo Rekordbox.
@@ -93,12 +94,13 @@ actor SpectralWaveformExtractor {
         var hann = [Float](repeating: 0, count: fftSize)
         vDSP_hann_window(&hann, vDSP_Length(fftSize), Int32(vDSP_HANN_NORM))
 
-        // Índices de bins para 3 bandas Rekordbox: Low (20–250 Hz), Mid (250–2500 Hz), High (2500–16000 Hz)
+        // Índices de bins para 4 bandas: Low (20–250 Hz), Mid (250–2500 Hz), High (2500–6000 Hz), Air (6000–16000 Hz)
         let binHz = sr / Double(fftSize)
         let lowStart = max(1, Int(floor(20.0 / binHz)))
         let lowEnd = min(halfN - 1, max(lowStart + 1, Int(round(250.0 / binHz))))
         let midEnd = min(halfN - 1, max(lowEnd + 1, Int(round(2500.0 / binHz))))
-        let highEnd = min(halfN - 1, max(midEnd + 1, Int(round(16000.0 / binHz))))
+        let highEnd = min(halfN - 1, max(midEnd + 1, Int(round(6000.0 / binHz))))
+        let airEnd = min(halfN - 1, max(highEnd + 1, Int(round(16000.0 / binHz))))
 
         let readChunkFrames = AVAudioFrameCount(max(Int(sr * 4.0), fftSize * 4))
         guard let pcmBuf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: readChunkFrames) else {
@@ -109,9 +111,11 @@ actor SpectralWaveformExtractor {
         var rawLow: [Float] = []
         var rawMid: [Float] = []
         var rawHigh: [Float] = []
+        var rawAir: [Float] = []
         rawLow.reserveCapacity(estimatedCols)
         rawMid.reserveCapacity(estimatedCols)
         rawHigh.reserveCapacity(estimatedCols)
+        rawAir.reserveCapacity(estimatedCols)
 
         var ring = [Float]()
         ring.reserveCapacity(Int(readChunkFrames) + fftSize)
@@ -164,16 +168,19 @@ actor SpectralWaveformExtractor {
                 var lSum: Float = 0
                 var mSum: Float = 0
                 var hSum: Float = 0
+                var aSum: Float = 0
                 mags.withUnsafeBufferPointer { mPtr in
                     let base = mPtr.baseAddress!
                     vDSP_sve(base + lowStart, 1, &lSum, vDSP_Length(max(1, lowEnd - lowStart)))
                     vDSP_sve(base + lowEnd, 1, &mSum, vDSP_Length(max(1, midEnd - lowEnd)))
                     vDSP_sve(base + midEnd, 1, &hSum, vDSP_Length(max(1, highEnd - midEnd)))
+                    vDSP_sve(base + highEnd, 1, &aSum, vDSP_Length(max(1, airEnd - highEnd)))
                 }
 
                 rawLow.append(sqrt(max(lSum, 0) / Float(max(1, lowEnd - lowStart))))
                 rawMid.append(sqrt(max(mSum, 0) / Float(max(1, midEnd - lowEnd))))
                 rawHigh.append(sqrt(max(hSum, 0) / Float(max(1, highEnd - midEnd))))
+                rawAir.append(sqrt(max(aSum, 0) / Float(max(1, airEnd - highEnd))))
                 offset += hopFrames
             }
             if offset > 0 {
@@ -193,6 +200,7 @@ actor SpectralWaveformExtractor {
         let sL = normScale(rawLow)
         let sM = normScale(rawMid)
         let sH = normScale(rawHigh)
+        let sA = normScale(rawAir)
 
         var columns: [SpectralColumn] = []
         columns.reserveCapacity(colCount)
@@ -201,7 +209,8 @@ actor SpectralWaveformExtractor {
             let l = UInt8(min(255, max(0, Int(pow(min(rawLow[i] * sL, 1.0), 0.72) * 255.0))))
             let m = UInt8(min(255, max(0, Int(pow(min(rawMid[i] * sM, 1.0), 0.75) * 255.0))))
             let h = UInt8(min(255, max(0, Int(pow(min(rawHigh[i] * sH, 1.0), 0.75) * 255.0))))
-            columns.append(SpectralColumn(low: l, mid: m, high: h))
+            let a = UInt8(min(255, max(0, Int(pow(min(rawAir[i] * sA, 1.0), 0.75) * 255.0))))
+            columns.append(SpectralColumn(low: l, mid: m, high: h, air: a))
         }
 
         // Constroi grade de batidas (beats & downbeats) travada nos picos reais de grave (`rawLow`)
@@ -292,7 +301,8 @@ actor SpectralWaveformExtractor {
 
     // MARK: - Cache Binário Compacto em Disco (.wf)
 
-    nonisolated private static let fileMagic: UInt32 = 0x444D5746 // "DMWF"
+    // "DMWG": formato de 4 bandas (caches antigos de 3 bandas, "DMWF", são ignorados e refeitos)
+    nonisolated private static let fileMagic: UInt32 = 0x444D5747
 
     nonisolated private static func writeToDisk(_ data: TrackSpectralData, to url: URL) {
         var out = Data()
@@ -310,11 +320,12 @@ actor SpectralWaveformExtractor {
         out.append(Data(bytes: &beatCount, count: 4))
         out.append(Data(bytes: &dbCount, count: 4))
 
-        out.reserveCapacity(out.count + data.columns.count * 3 + (data.beats.count + data.downbeats.count) * 4)
+        out.reserveCapacity(out.count + data.columns.count * 4 + (data.beats.count + data.downbeats.count) * 4)
         for c in data.columns {
             out.append(c.low)
             out.append(c.mid)
             out.append(c.high)
+            out.append(c.air)
         }
         for b in data.beats {
             var f = Float(b)
@@ -339,7 +350,7 @@ actor SpectralWaveformExtractor {
             let beatCount = Int(base.loadUnaligned(fromByteOffset: 24, as: UInt32.self))
             let dbCount = Int(base.loadUnaligned(fromByteOffset: 28, as: UInt32.self))
 
-            let expected = 32 + colCount * 3 + (beatCount + dbCount) * 4
+            let expected = 32 + colCount * 4 + (beatCount + dbCount) * 4
             guard raw.count == expected, colCount > 0 else { return nil }
 
             var columns: [SpectralColumn] = []
@@ -349,8 +360,9 @@ actor SpectralWaveformExtractor {
                 let l = base.load(fromByteOffset: off, as: UInt8.self)
                 let m = base.load(fromByteOffset: off + 1, as: UInt8.self)
                 let h = base.load(fromByteOffset: off + 2, as: UInt8.self)
-                columns.append(SpectralColumn(low: l, mid: m, high: h))
-                off += 3
+                let a = base.load(fromByteOffset: off + 3, as: UInt8.self)
+                columns.append(SpectralColumn(low: l, mid: m, high: h, air: a))
+                off += 4
             }
 
             var beats: [Double] = []

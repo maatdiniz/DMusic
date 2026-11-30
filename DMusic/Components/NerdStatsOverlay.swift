@@ -87,7 +87,8 @@ final class NerdStatsModel {
 
     private(set) var cpu: [Double] = []
     private(set) var fps: [Double] = []
-    private(set) var phaseError: [Double] = []
+    /// Memória física do app (MB) ao longo do tempo.
+    private(set) var memory: [Double] = []
     private(set) var memoryMB: Double = 0
     private(set) var thermal: String = "—"
     private(set) var lowPower = false
@@ -128,7 +129,7 @@ final class NerdStatsModel {
         meter.stop()
         UIDevice.current.isBatteryMonitoringEnabled = false
         if clear {
-            cpu = []; fps = []; phaseError = []
+            cpu = []; fps = []; memory = []
         }
     }
 
@@ -142,7 +143,7 @@ final class NerdStatsModel {
         memoryMB = ProcessStats.memoryMB()
 
         let snap = player.liveDeckSnapshot()
-        push(&phaseError, snap.phaseErrorMs)
+        push(&memory, memoryMB)
 
         switch ProcessInfo.processInfo.thermalState {
         case .nominal: thermal = "normal"
@@ -271,7 +272,7 @@ struct NerdStatsOverlay: View {
             HStack(spacing: 8) {
                 graph("CPU", model.cpu, unit: "%", color: green, minTop: 20)
                 graph("FPS", model.fps, unit: "", color: blue, minTop: 60)
-                graph("FASE", model.phaseError, unit: "ms", color: amber, minTop: 30, centered: true)
+                graph("RAM", model.memory, unit: "MB", color: amber, minTop: 0, ranged: true)
             }
             .frame(height: 62)
 
@@ -340,7 +341,7 @@ struct NerdStatsOverlay: View {
     }
 
     /// Gráfico de linha no estilo do YouTube: valor atual em cima, linha com preenchimento suave embaixo.
-    private func graph(_ title: String, _ values: [Double], unit: String, color: Color, minTop: Double, centered: Bool = false) -> some View {
+    private func graph(_ title: String, _ values: [Double], unit: String, color: Color, minTop: Double, centered: Bool = false, ranged: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 3) {
                 Text(title).font(.system(size: 8.5, weight: .heavy, design: .monospaced)).foregroundStyle(color)
@@ -351,8 +352,15 @@ struct NerdStatsOverlay: View {
             Canvas { ctx, size in
                 guard values.count > 1 else { return }
                 let peak = max(minTop, values.map { abs($0) }.max() ?? minTop)
-                let lo = centered ? -peak : 0
-                let hi = peak
+                var lo = centered ? -peak : 0
+                var hi = peak
+                if ranged {
+                    // Escala pela variação real (a memória fica numa faixa estreita e, de 0 a pico, a linha pareceria reta)
+                    let minV = values.min() ?? 0, maxV = values.max() ?? 1
+                    let pad = max(4, (maxV - minV) * 0.2)
+                    lo = max(0, minV - pad)
+                    hi = maxV + pad
+                }
                 func pt(_ i: Int) -> CGPoint {
                     let x = size.width * CGFloat(i) / CGFloat(NerdStatsModel.historyLength - 1)
                         + size.width * CGFloat(NerdStatsModel.historyLength - values.count) / CGFloat(NerdStatsModel.historyLength - 1)

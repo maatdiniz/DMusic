@@ -1293,6 +1293,99 @@ final class AudioPlayerManager {
         reprepareIncomingIfNeeded()
     }
 
+    // MARK: Prévia da transição (isolada: não mexe na fila nem na faixa atual)
+
+    enum TransitionPreviewState { case idle, loading, playing }
+
+    private(set) var previewState: TransitionPreviewState = .idle
+    /// Faixas (A → B) da prévia em andamento.
+    private(set) var previewPair: (from: String, to: String)?
+    @ObservationIgnored private var previewEngine: AutomixAudioEngine?
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var previewResumesMain = false
+
+    /// Estado ao vivo dos decks da prévia (posição de A e de B), para a agulha do editor de transição.
+    func previewSnapshot() -> AutomixAudioEngine.LiveDeckSnapshot? { previewEngine?.liveDeckSnapshot() }
+
+    /// Toca a transição `songA → songB` num motor de áudio próprio, sem tocar na fila de reprodução: começa 2 compassos
+    /// antes da zona de mixagem, passa por ela e segue com a faixa B até `stopTransitionPreview()`. A reprodução
+    /// principal fica em pausa durante a prévia e é retomada ao parar, se estava tocando.
+    func startTransitionPreview(from songA: Song, to songB: Song) {
+        stopTransitionPreview()
+        previewState = .loading
+        previewPair = (songA.id, songB.id)
+        previewTask = Task { [weak self] in
+            guard let self else { return }
+            let wasPlaying = self.isPlaying
+            if wasPlaying { self.pause() }
+            self.previewResumesMain = wasPlaying
+
+            // Arquivos locais das duas faixas (baixa para o cache se faltar)
+            let keep: Set<String> = Set([songA.id, songB.id, self.currentSong?.id].compactMap { $0 })
+            for song in [songA, songB] where self.downloads?.isDownloaded(song.id) != true && self.localFileURL(for: song.id) == nil {
+                await self.recents?.cache(song, protecting: keep, forceForAutomix: true)
+            }
+            guard !Task.isCancelled else { return }
+            guard let fileA = self.openEngineFile(for: songA.id), let fileB = self.openEngineFile(for: songB.id) else {
+                self.logEvent("ENGINE", "Prévia não iniciada", detail: "Não foi possível abrir o arquivo local de uma das faixas.")
+                self.stopTransitionPreview()
+                return
+            }
+
+            // Plano: o mesmo caminho do Automix (servidor ou local) com a receita salva do par aplicada
+            let pairOverride = self.transitionAudit?.override(from: songA.id, to: songB.id)
+            let barsOverride: Int? = {
+                if let pairOverride, pairOverride.durationChoice != .auto { return pairOverride.durationChoice.rawValue }
+                return self.automixDurationChoice == .auto ? nil : self.automixDurationChoice.rawValue
+            }()
+            let durA = Double(songA.duration ?? 180)
+            let rawPlan: TransitionPlan
+            if let client = self.mixClient, let serverPlan = try? await client.fetchTransition(from: songA.id, to: songB.id, barsOverride: barsOverride) {
+                rawPlan = serverPlan
+            } else {
+                if let localA = self.localFileURL(for: songA.id) { _ = await self.analysisStore?.ensureAnalyzed(songId: songA.id, localURL: localA) }
+                if let localB = self.localFileURL(for: songB.id) { _ = await self.analysisStore?.ensureAnalyzed(songId: songB.id, localURL: localB) }
+                rawPlan = SmartShuffler.buildLocalTransitionPlan(
+                    idA: songA.id, metaA: self.analysisStore?.metadata(for: songA.id),
+                    idB: songB.id, metaB: self.analysisStore?.metadata(for: songB.id),
+                    durationA: durA
+                )
+            }
+            guard !Task.isCancelled else { return }
+            let plan = self.applyUserAutomixOverrides(to: rawPlan, pairOverride: pairOverride, durationA: durA, durationB: Double(songB.duration ?? 0))
+
+            let engine = AutomixAudioEngine()
+            engine.volumeCompensation = self.settings?.volumeCompensation ?? .off
+            engine.uiUpdateInterval = 0.1
+            engine.onTrackEndedWithoutNext = { [weak self] in
+                Task { @MainActor in self?.stopTransitionPreview() }
+            }
+            self.previewEngine = engine
+
+            // Começa 2 compassos antes da zona de mixagem, parado, arma a entrada de B e só então toca
+            let barSecA = 240.0 / max(plan.trackA.bpm, 60.0)
+            let start = max(0, plan.trackA.mixStartSec - 2.0 * barSecA)
+            engine.startPlaying(file: fileA, songId: songA.id, startAtSec: start, autoplay: false)
+            _ = await engine.prepareIncoming(fileB: fileB, songId: songB.id, plan: plan)
+            guard !Task.isCancelled, self.previewEngine === engine else { return }
+            engine.resume()
+            self.previewState = .playing
+        }
+    }
+
+    /// Para a prévia e devolve o áudio à reprodução principal (retoma se ela estava tocando antes da prévia).
+    func stopTransitionPreview() {
+        previewTask?.cancel()
+        previewTask = nil
+        previewEngine?.stop()
+        previewEngine = nil
+        previewState = .idle
+        previewPair = nil
+        let resume = previewResumesMain
+        previewResumesMain = false
+        if resume { self.resume() }
+    }
+
     /// Reproduz o par `(songA → songB)` em modo DJ e posiciona alguns segundos antes do ponto de mixagem
     /// para o usuário auditar a transição imediatamente com a receita configurada.
     func auditionTransition(from songA: Song, to songB: Song) {

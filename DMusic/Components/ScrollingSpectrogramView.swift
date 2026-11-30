@@ -32,6 +32,8 @@ final class SpectrogramLaneModel {
     /// Atraso de saída suavizado: acompanha a medição devagar (no máximo 20 ms por segundo), então a onda se adianta ou
     /// se atrasa aos poucos conforme a medição do momento, sem saltos visíveis.
     private var smoothLatency: Double?
+    /// Última medição do atraso de saída (escrita fora da thread principal pela tela; lida pelo `update`).
+    var measuredLatency: Double = 0
 
     /// `latency`: atraso entre o áudio sair do app e chegar ao ouvido (Bluetooth chega a 150–250 ms). A onda rola esse
     /// tempo atrás da posição do motor, para as batidas cruzarem a agulha junto com o som que se ouve.
@@ -125,6 +127,35 @@ final class SpectrogramLaneModel {
     }
 }
 
+extension GraphicsContext {
+    /// Desenha com opacidade `opacity`. Totalmente opaco desenha direto num contexto copiado (sem camada fora da tela, que
+    /// custava 4 passadas extras por quadro com dois canais); só durante um fade usa a camada.
+    mutating func drawWithOpacity(_ opacity: Double, _ body: (inout GraphicsContext) -> Void) {
+        if opacity >= 0.995 {
+            var copy = self
+            body(&copy)
+        } else {
+            drawLayer { layer in
+                layer.opacity = opacity
+                body(&layer)
+            }
+        }
+    }
+}
+
+/// Paleta própria das 4 bandas da onda (graves, médios, presença e ar): um degradê frio e coeso, bem diferente das cores dos programas de DJ conhecidos.
+/// As camadas se sobrepõem da maior (graves) para a menor (ar).
+nonisolated enum WavePalette {
+    // Degradê frio e coeso, do mais profundo ao mais claro: índigo → azul → turquesa → quase branco
+    static let low = (0.30, 0.34, 0.92)     // índigo
+    static let mid = (0.16, 0.56, 0.98)     // azul
+    static let high = (0.20, 0.84, 0.86)    // turquesa
+    static let air = (0.92, 0.98, 1.00)     // gelo
+    static let gains: (low: Double, mid: Double, high: Double, air: Double) = (1.0, 0.80, 0.60, 0.40)
+
+    static func color(_ rgb: (Double, Double, Double)) -> Color { Color(red: rgb.0, green: rgb.1, blue: rgb.2) }
+}
+
 // MARK: - Onda pré-desenhada (o espectrograma só desloca imagens a cada quadro)
 
 /// Onda e visão geral de uma faixa já desenhadas em imagens, feitas uma única vez por faixa fora da thread principal.
@@ -141,10 +172,6 @@ nonisolated final class WaveBitmaps: @unchecked Sendable {
         self.overview = overview
     }
 
-    // Cores fixas das 3 bandas, como nas ondas de 3 bandas do Rekordbox: graves em azul, médios em laranja, agudos em branco
-    private static let lowRGB = (0.13, 0.27, 0.92)
-    private static let midRGB = (0.88, 0.56, 0.21)
-    private static let highRGB = (0.98, 0.94, 0.86)
 
     /// Média móvel (janela 2·raio+1): o contorno vira uma linha contínua de nível, não uma barra por coluna.
     private static func smoothed(_ v: [Float], radius: Int) -> [Float] {
@@ -164,6 +191,7 @@ nonisolated final class WaveBitmaps: @unchecked Sendable {
         let low = smoothed(data.columns.map { Float($0.low) / 255 }, radius: 2)
         let mid = smoothed(data.columns.map { Float($0.mid) / 255 }, radius: 2)
         let high = smoothed(data.columns.map { Float($0.high) / 255 }, radius: 2)
+        let air = smoothed(data.columns.map { Float($0.air) / 255 }, radius: 2)
 
         let space = CGColorSpaceCreateDeviceRGB()
         let info = CGImageAlphaInfo.premultipliedLast.rawValue
@@ -197,14 +225,15 @@ nonisolated final class WaveBitmaps: @unchecked Sendable {
                 ctx.setFillColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
                 ctx.fillPath()
             }
-            fillBand(low, gain: 1.0, rgb: lowRGB)
-            fillBand(mid, gain: 0.80, rgb: midRGB)
-            fillBand(high, gain: 0.55, rgb: highRGB)
+            fillBand(low, gain: Float(WavePalette.gains.low), rgb: WavePalette.low)
+            fillBand(mid, gain: Float(WavePalette.gains.mid), rgb: WavePalette.mid)
+            fillBand(high, gain: Float(WavePalette.gains.high), rgb: WavePalette.high)
+            fillBand(air, gain: Float(WavePalette.gains.air), rgb: WavePalette.air)
             guard let image = ctx.makeImage() else { return nil }
             tiles.append(image)
         }
 
-        // Barra de visão geral: a faixa inteira em ~600 pontos, com as mesmas 3 camadas, apoiadas na base
+        // Barra de visão geral: a faixa inteira em ~600 pontos, com as mesmas 4 camadas, apoiadas na base
         let bins = 600, ovH = 60
         var overview: CGImage?
         if let ctx = CGContext(data: nil, width: bins, height: ovH, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: info) {
@@ -233,9 +262,10 @@ nonisolated final class WaveBitmaps: @unchecked Sendable {
                 ctx.setFillColor(red: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
                 ctx.fillPath()
             }
-            fillOverview(binned(low), gain: 1.0, rgb: lowRGB)
-            fillOverview(binned(mid), gain: 0.80, rgb: midRGB)
-            fillOverview(binned(high), gain: 0.55, rgb: highRGB)
+            fillOverview(binned(low), gain: Float(WavePalette.gains.low), rgb: WavePalette.low)
+            fillOverview(binned(mid), gain: Float(WavePalette.gains.mid), rgb: WavePalette.mid)
+            fillOverview(binned(high), gain: Float(WavePalette.gains.high), rgb: WavePalette.high)
+            fillOverview(binned(air), gain: Float(WavePalette.gains.air), rgb: WavePalette.air)
             overview = ctx.makeImage()
         }
         return WaveBitmaps(tiles: tiles, overview: overview)
@@ -258,19 +288,24 @@ struct ScrollingSpectrogramView: View {
     @State private var waveBitmaps: [String: WaveBitmaps] = [:]
     /// Faixas cuja grade veio do servidor. As demais usam a grade reserva do aparelho (andamento fixo e menos precisa).
     @State private var serverGridIds: Set<String> = []
-    /// Atraso de saída do áudio (Bluetooth/AirPlay), lido da sessão de áudio.
-    @State private var outputLatency: Double = 0
     @State private var model = SpectrogramLaneModel()
     /// Zoom em compassos (a janela de tempo acompanha o BPM, então a grade fica sempre do mesmo tamanho na tela)
     @State private var windowBars: Double = 6.0
     /// Piscar na agulha a cada batida que passa por ela (maior no 1 do compasso).
     @AppStorage("spectrogram_beat_flash") private var beatFlash = true
+    /// Com "Reduzir Movimento" ligado no iOS o piscar nunca é desenhado (labirintite, fotossensibilidade).
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let zoomBarSteps: [Double] = [4.0, 6.0, 10.0]
     private static let deckAColor = Color(red: 0.16, green: 0.86, blue: 0.48)
     private static let deckBColor = Color(red: 1.0, green: 0.68, blue: 0.16)
     private static let playheadColor = Color(red: 1.0, green: 0.24, blue: 0.28)
     private static let playheadFraction: CGFloat = 0.35
+
+    nonisolated private static func readOutputLatency() -> Double {
+        let session = AVAudioSession.sharedInstance()
+        return min(max(session.outputLatency + session.ioBufferDuration, 0), 0.6)
+    }
 
     /// Há dois decks em cena (mixagem armada, rampa ou em andamento)?
     private static func isDual(_ snap: AutomixAudioEngine.LiveDeckSnapshot) -> Bool {
@@ -296,11 +331,11 @@ struct ScrollingSpectrogramView: View {
 
             // Canais de onda (toda a largura da tela). 30 fps basta para a onda rolar com um deck só (≈1,5 px por quadro);
             // 60 fps durante a mixagem e com o piscar ligado
-            TimelineView(.animation(minimumInterval: (player.coverStageMode != .idle || beatFlash) ? 1.0 / 60.0 : 1.0 / 30.0, paused: !player.isPlaying)) { timeline in
+            TimelineView(.animation(minimumInterval: (player.coverStageMode != .idle || (beatFlash && !reduceMotion)) ? 1.0 / 60.0 : 1.0 / 30.0, paused: !player.isPlaying)) { timeline in
                 let liveSnap = player.liveDeckSnapshot()
                 let cache = spectralCache
                 let bitmaps = waveBitmaps
-                let _ = model.update(now: timeline.date, snap: liveSnap, dual: Self.isDual(liveSnap), latency: outputLatency, hasData: { cache[$0] != nil })
+                let _ = model.update(now: timeline.date, snap: liveSnap, dual: Self.isDual(liveSnap), latency: model.measuredLatency, hasData: { cache[$0] != nil })
                 let lanes = model.lanes
                 let plan = liveSnap.plan
                 // Janela em segundos = compassos visíveis × duração de um compasso de A (no andamento atual, com o pitch)
@@ -308,7 +343,7 @@ struct ScrollingSpectrogramView: View {
                     : (plan?.trackA.bpm ?? liveSnap.songIdA.flatMap { analysisStore.metadata(for: $0)?.effectiveBPM } ?? 124.0)
                 let window = windowBars * 240.0 / (max(bpmA, 60.0) * Double(max(liveSnap.rateA, 0.5)))
                 Canvas { ctx, size in
-                    Self.drawLanes(ctx: &ctx, size: size, lanes: lanes, cache: cache, bitmaps: bitmaps, plan: plan, window: window, flash: beatFlash && player.isPlaying)
+                    Self.drawLanes(ctx: &ctx, size: size, lanes: lanes, cache: cache, bitmaps: bitmaps, plan: plan, window: window, flash: beatFlash && !reduceMotion && player.isPlaying)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -344,11 +379,13 @@ struct ScrollingSpectrogramView: View {
         }
         .frame(maxWidth: .infinity)
         .task {
-            // Mede o atraso de saída a cada 1 s; o modelo o aplica suavizado (ver `smoothLatency`)
+            // Mede o atraso de saída a cada 2 s FORA da thread principal: ler a sessão de áudio é uma chamada ao sistema
+            // que chegava a travar a tela por 70–80 ms a cada leitura (quadros perdidos de segundo em segundo).
+            // O modelo aplica o valor suavizado (ver `smoothLatency`).
             while !Task.isCancelled {
-                let session = AVAudioSession.sharedInstance()
-                outputLatency = min(max(session.outputLatency + session.ioBufferDuration, 0), 0.6)
-                try? await Task.sleep(for: .seconds(1))
+                let value = await Task.detached(priority: .utility) { Self.readOutputLatency() }.value
+                model.measuredLatency = value
+                try? await Task.sleep(for: .seconds(2))
             }
         }
         .task(id: extractKeyA) {
@@ -631,9 +668,8 @@ struct ScrollingSpectrogramView: View {
         window: Double,
         flash: Bool
     ) {
-        ctx.drawLayer { layer in
+        ctx.drawWithOpacity(lane.alpha) { layer in
             layer.clip(to: Path(rect))
-            layer.opacity = lane.alpha
 
             let currentTime = lane.time
             let rate = lane.rate
@@ -705,8 +741,7 @@ struct ScrollingSpectrogramView: View {
             }
 
             // 2. Colunas RGB espectrais (a onda entra em fade quando a extração termina)
-            layer.drawLayer { waveLayer in
-                waveLayer.opacity = lane.waveAlpha
+            layer.drawWithOpacity(lane.waveAlpha) { waveLayer in
                 let startIdx = max(0, Int(floor(tMin * data.columnsPerSecond)))
                 let endIdx = min(data.columns.count - 1, Int(ceil(tMax * data.columnsPerSecond)))
                 guard startIdx <= endIdx else { return }
