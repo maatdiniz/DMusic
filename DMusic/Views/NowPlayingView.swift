@@ -30,46 +30,52 @@ struct NowPlayingView: View {
 
                 topBar
 
-                Spacer(minLength: 0)
+                // Região livre entre a barra de cima e o título: o palco fica centrado nela. O véu do modo nerd é limitado a
+                // essa região (nunca sobe nem desce sobre os botões vizinhos) e tem no máximo a altura do maior espectrograma.
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
 
-                Group {
-                if showSpectrogram {
-                    // Borda a borda (ignora o recuo lateral de 20 pt), sem cantos arredondados nem sombra
-                    ScrollingSpectrogramView()
-                        .padding(.horizontal, -20)
-                        .frame(maxWidth: .infinity, minHeight: 280, maxHeight: 440)
-                } else {
-                    CoverStageView(
-                        stageMode: player.coverStageMode,
-                        currentCoverArt: player.currentSong?.coverArt,
-                        coverArtA: player.stageCoverArtA,
-                        coverArtB: player.stageCoverArtB,
-                        rateA: player.stageRateA,
-                        bpmA: player.liveAnimatedBPM ?? player.stageBPMA,
-                        bpmB: player.stageBPMB,
-                        liveBPMTrend: player.liveBPMTrend,
-                        isPlaying: player.isPlaying,
-                        onSettlingFinished: { player.finishCoverStageSettling() },
-                        onSwipeNext: { player.next() },
-                        onSwipePrevious: { player.previous() },
-                        chipGap: stageGap
-                    )
+                    Group {
+                    if showSpectrogram {
+                        // Borda a borda (ignora o recuo lateral de 20 pt), sem cantos arredondados nem sombra
+                        ScrollingSpectrogramView()
+                            .padding(.horizontal, -20)
+                            .frame(maxWidth: .infinity, minHeight: 280, maxHeight: 440)
+                    } else {
+                        CoverStageView(
+                            stageMode: player.coverStageMode,
+                            currentCoverArt: player.currentSong?.coverArt,
+                            coverArtA: player.stageCoverArtA,
+                            coverArtB: player.stageCoverArtB,
+                            rateA: player.stageRateA,
+                            bpmA: player.liveAnimatedBPM ?? player.stageBPMA,
+                            bpmB: player.stageBPMB,
+                            liveBPMTrend: player.liveBPMTrend,
+                            isPlaying: player.isPlaying,
+                            onSettlingFinished: { player.finishCoverStageSettling() },
+                            onSwipeNext: { player.next() },
+                            onSwipePrevious: { player.previous() },
+                            chipGap: stageGap
+                        )
+                    }
+                    }
+                    Spacer(minLength: 0)
+                        .background(GeometryReader { geo in
+                            Color.clear.preference(key: StageGapKey.self, value: geo.size.height)
+                        })
+
                 }
-                }
-                // Modo nerd: um véu de tamanho fixo (canto a canto, alto o bastante para cobrir o espectrograma e as capas),
-                // centrado no palco, igual nas duas visualizações; as informações usam só a largura de uma capa
-                .overlay(alignment: .center) {
-                    if nerdMode {
-                        NerdStatsOverlay()
-                            .containerRelativeFrame(.horizontal)
-                            .frame(height: NerdStatsOverlay.fixedHeight)
+                .frame(maxHeight: .infinity)
+                .overlay {
+                    GeometryReader { geo in
+                        if nerdMode {
+                            // Canto a canto da tela (o conteúdo tem 20 pt de recuo de cada lado)
+                            NerdStatsOverlay()
+                                .frame(width: geo.size.width + 40, height: min(NerdStatsOverlay.fixedHeight, geo.size.height))
+                                .position(x: geo.size.width / 2, y: geo.size.height / 2)
+                        }
                     }
                 }
-
-                Spacer(minLength: 0)
-                    .background(GeometryReader { geo in
-                        Color.clear.preference(key: StageGapKey.self, value: geo.size.height)
-                    })
 
                 trackHeader
 
