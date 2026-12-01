@@ -163,8 +163,7 @@ private struct HomeCategoryGridView: View {
             .padding(.vertical, 12)
         }
         .themedNavigationSurface(theme)
-        .navigationTitle(title)
-        .navigationBarTitleDisplayMode(.inline)
+        .flatNavigationBar(title)
         .playerBottomSpace()
     }
 }

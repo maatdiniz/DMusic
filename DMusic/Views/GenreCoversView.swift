@@ -38,8 +38,7 @@ struct GenreCoversView: View {
             .padding(.bottom, 12)
         }
         .themedNavigationSurface(theme)
-        .navigationTitle("Gêneros")
-        .navigationBarTitleDisplayMode(.inline)
+        .flatNavigationBar("Gêneros")
         .playerBottomSpace()
     }
 }

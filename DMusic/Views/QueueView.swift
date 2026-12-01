@@ -15,13 +15,19 @@ struct QueueView: View {
 
             List {
                 if let current = player.currentSong {
+                    let lockedNext = player.lockedNextSong
+                    let lockedIdx = player.lockedNextIndex
                     Section {
-                        nowPlayingCard(current)
+                        nowPlayingCard(current, lockedNext: lockedNext, lockedIndex: lockedIdx)
                             .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 10, trailing: 16))
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     } header: {
-                        sectionHeader("TOCANDO AGORA")
+                        HStack(spacing: 6) {
+                            sectionHeader(lockedNext != nil ? "TOCANDO AGORA • MIX ENGATADO" : "TOCANDO AGORA")
+                            Spacer()
+                        }
+                        .textCase(nil)
                     }
                 }
 
@@ -78,6 +84,7 @@ struct QueueView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
+            .animation(.spring(duration: 0.34, bounce: 0.10), value: player.lockedNextSong?.id)
         }
         .background(theme.sheetBackground.ignoresSafeArea())
         .themedSheetBackground(theme, alwaysCustom: true)
@@ -187,42 +194,138 @@ struct QueueView: View {
             .foregroundStyle(Color.white.opacity(0.48))
     }
 
-    private func nowPlayingCard(_ song: Song) -> some View {
-        HStack(spacing: 12) {
-            CoverArtView(coverArt: song.coverArt, size: 120, cornerRadius: 8)
-                .frame(width: 50, height: 50)
+    private var syncAccentColor: Color {
+        if player.liveBPMTrend > 0 || (player.liveBPMTrend == 0 && player.stageRateA > 1.003 && player.automixBadge?.kind == .syncUp) {
+            return Color(red: 0.72, green: 0.36, blue: 1.0) // Roxo = acelerando BPM
+        }
+        if player.liveBPMTrend < 0 || (player.liveBPMTrend == 0 && player.stageRateA < 0.997 && player.automixBadge?.kind == .syncDown) {
+            return Color(red: 1.0, green: 0.34, blue: 0.38) // Coral = desacelerando BPM
+        }
+        return Color(red: 0.12, green: 0.88, blue: 0.42) // Verde = sincronizado/cravado
+    }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 5) {
-                    Text(song.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
+    private var syncStatusLabel: String {
+        if player.liveBPMTrend > 0 { return "ACELERANDO BPM • PRÓXIMA TRAVADA" }
+        if player.liveBPMTrend < 0 { return "DESACELERANDO BPM • PRÓXIMA TRAVADA" }
+        return "BPM SINCRONIZADO • PRÓXIMA TRAVADA"
+    }
+
+    private func nowPlayingCard(_ song: Song, lockedNext: Song?, lockedIndex: Int?) -> some View {
+        let isGrouped = (lockedNext != nil)
+        let accent = syncAccentColor
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                CoverArtView(coverArt: song.coverArt, size: 120, cornerRadius: 8)
+                    .frame(width: 50, height: 50)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 5) {
+                        Text(song.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        if song.isExplicit { ExplicitBadge() }
+                    }
+
+                    Text(ArtistParser.displayString(for: song))
+                        .font(.caption)
+                        .foregroundStyle(Color.white.opacity(0.62))
                         .lineLimit(1)
-                    if song.isExplicit { ExplicitBadge() }
                 }
 
-                Text(ArtistParser.displayString(for: song))
-                    .font(.caption)
-                    .foregroundStyle(Color.white.opacity(0.62))
-                    .lineLimit(1)
+                Spacer()
+
+                if let mix = analysisStore.metadata(for: song.id) {
+                    QualityBadge(text: mix.formattedBPM)
+                    CamelotBadge(camelot: mix.camelot)
+                }
+
+                Image(systemName: "waveform")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.12, green: 0.88, blue: 0.42))
             }
+            .padding(10)
 
-            Spacer()
+            if let lockedNext {
+                HStack(spacing: 8) {
+                    Rectangle()
+                        .fill(accent.opacity(0.32))
+                        .frame(height: 0.6)
 
-            if let mix = analysisStore.metadata(for: song.id) {
-                QualityBadge(text: mix.formattedBPM)
-                CamelotBadge(camelot: mix.camelot)
+                    HStack(spacing: 4) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 8.5, weight: .bold))
+                        Text(syncStatusLabel)
+                            .font(.system(size: 8.5, weight: .heavy, design: .rounded))
+                            .tracking(0.4)
+                    }
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2.5)
+                    .background(theme.isOLED ? Color.black : accent.opacity(0.12), in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(accent.opacity(theme.isOLED ? 0.48 : 0.28), lineWidth: 0.7)
+                    )
+                    .fixedSize()
+
+                    Rectangle()
+                        .fill(accent.opacity(0.32))
+                        .frame(height: 0.6)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 2)
+
+                Button {
+                    if let lockedIndex { player.jump(to: lockedIndex) }
+                } label: {
+                    HStack(spacing: 12) {
+                        CoverArtView(coverArt: lockedNext.coverArt, size: 100, cornerRadius: 8)
+                            .frame(width: 46, height: 46)
+
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 5) {
+                                Text(lockedNext.title)
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                                if lockedNext.isExplicit { ExplicitBadge() }
+                            }
+
+                            Text(ArtistParser.displayString(for: lockedNext))
+                                .font(.caption)
+                                .foregroundStyle(Color.white.opacity(0.58))
+                                .lineLimit(1)
+                        }
+
+                        Spacer()
+
+                        if lockedNext.isHiRes { HiResTag() }
+                        if let mix = analysisStore.metadata(for: lockedNext.id) {
+                            QualityBadge(text: mix.formattedBPM)
+                            CamelotBadge(camelot: mix.camelot)
+                        }
+
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(accent.opacity(0.9))
+                            .frame(width: 22)
+                    }
+                    .padding(10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
-
-            Image(systemName: "waveform")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color(red: 0.12, green: 0.88, blue: 0.42))
         }
-        .padding(10)
         .background(theme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(theme.cardStroke, lineWidth: theme.cardStrokeWidth)
+                .strokeBorder(
+                    isGrouped ? accent.opacity(theme.isOLED ? 0.62 : 0.48) : theme.cardStroke,
+                    lineWidth: isGrouped ? 1.1 : theme.cardStrokeWidth
+                )
         )
     }
 
@@ -266,14 +369,15 @@ struct QueueView: View {
     }
 
     private var emptyUpcomingState: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "music.note.list")
+        let hasLockedNext = player.isNextTrackLocked
+        return VStack(spacing: 8) {
+            Image(systemName: hasLockedNext ? "lock.circle" : "music.note.list")
                 .font(.title2)
                 .foregroundStyle(Color.white.opacity(0.35))
-            Text("A fila está vazia")
+            Text(hasLockedNext ? "Nenhuma faixa após a próxima" : "A fila está vazia")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Color.white.opacity(0.75))
-            Text("Segure uma faixa e escolha “Adicionar à fila”.")
+            Text(hasLockedNext ? "Novas faixas adicionadas entram logo depois da próxima travada." : "Segure uma faixa e escolha “Adicionar à fila”.")
                 .font(.caption)
                 .foregroundStyle(Color.white.opacity(0.48))
                 .multilineTextAlignment(.center)

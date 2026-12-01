@@ -89,8 +89,7 @@ struct GenreInventoryView: View {
             }
         }
         .themedListSurface(theme)
-        .navigationTitle(only?.rawValue ?? "Gêneros")
-        .navigationBarTitleDisplayMode(.inline)
+        .flatNavigationBar(only?.rawValue ?? "Gêneros")
         .playerBottomSpace()
         .overlay { if starting { ProgressView().controlSize(.large) } }
         .task { if let c = auth.client { await library.load(client: c) } }

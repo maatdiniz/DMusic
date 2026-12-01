@@ -161,8 +161,7 @@ struct AutomixGuideView: View {
             .themedListRow(theme)
         }
         .themedListSurface(theme)
-        .navigationTitle("Guia de Cores e Mixagens")
-        .navigationBarTitleDisplayMode(.inline)
+        .flatNavigationBar("Guia de Cores e Mixagens")
         .preferredColorScheme(.dark)
     }
 

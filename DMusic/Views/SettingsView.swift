@@ -626,22 +626,16 @@ struct AutomixLogsView: View {
             }
         }
         .themedNavigationSurface(theme)
-        .navigationTitle("Log Completo")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if selectedTab == 1 {
-                    Button(role: .destructive) {
-                        AppLogger.shared.clearLog()
-                    } label: {
-                        Label("Limpar", systemImage: "trash")
-                    }
-                } else {
-                    Button("Limpar", role: .destructive) {
-                        player.clearLogs()
-                    }
-                    .disabled(player.lastSmartShuffleLog == nil)
+        .flatNavigationBar("Log Completo") {
+            if selectedTab == 1 {
+                FlatTopBarButton(systemImage: "trash", tint: Color(red: 1.0, green: 0.36, blue: 0.38), accessibility: "Limpar") {
+                    AppLogger.shared.clearLog()
                 }
+            } else {
+                FlatTopBarButton(systemImage: "trash", tint: Color(red: 1.0, green: 0.36, blue: 0.38), accessibility: "Limpar") {
+                    player.clearLogs()
+                }
+                .disabled(player.lastSmartShuffleLog == nil)
             }
         }
     }

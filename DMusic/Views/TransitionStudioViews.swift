@@ -293,6 +293,8 @@ struct TransitionStudioCanvas: View {
     @State private var spectralA: TrackSpectralData?
     @State private var spectralB: TrackSpectralData?
     @State private var missingFiles = false
+    /// Etapa de preparação em andamento (baixando, analisando…); `nil` quando as faixas estão prontas.
+    @State private var loadingText: String?
     @State private var showDurationSheet = false
     @State private var canvasWidth: CGFloat = 0
     /// Offsets no começo do arrasto e a onda arrastada (A em cima, B embaixo).
@@ -338,7 +340,7 @@ struct TransitionStudioCanvas: View {
                 .allowsHitTesting(false)
             }
 
-            if onPlay != nil || previewActive {
+            if (onPlay != nil || previewActive) && loadingText == nil {
                 Button {
                     if previewActive { player.stopTransitionPreview() } else { onPlay?() }
                 } label: {
@@ -376,8 +378,19 @@ struct TransitionStudioCanvas: View {
             }
         }
         .frame(height: laneHeight * 2 + laneGap)
+        .overlay {
+            if let loadingText {
+                VStack(spacing: 8) {
+                    ProgressView().tint(.white)
+                    Text(loadingText).font(.footnote).foregroundStyle(.white.opacity(0.85))
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+        }
         .overlay(alignment: .top) {
-            if missingFiles {
+            if missingFiles && loadingText == nil {
                 Text("Baixe ou toque as faixas para ver o espectro")
                     .font(.caption2)
                     .foregroundStyle(.white.opacity(0.45))
@@ -392,13 +405,41 @@ struct TransitionStudioCanvas: View {
         .padding(.bottom, 14)
     }
 
+    /// Prepara as duas faixas para editar: usa o que já está em cache; se faltar, baixa as duas para o cache; extrai as
+    /// ondas em paralelo (com cache em disco) e, se o servidor ainda não tem os dados de uma faixa, roda a análise local.
+    /// Tudo isso acontece aqui, uma vez, com um indicador na tela, e não durante a edição.
     private func loadSpectra() async {
-        func load(_ id: String, bpm: Double) async -> TrackSpectralData? {
-            guard let url = player.localFileURL(for: id) else { return nil }
-            return await SpectralWaveformExtractor.shared.loadOrExtract(songId: id, fileURL: url, bpmHint: bpm)
+        let keep: Set<String> = [entry.fromSongId, entry.toSongId]
+        let songs = [entry.fromSong, entry.toSong].compactMap { $0 }
+
+        // 1) Cache primeiro: só baixa o que ainda não está no aparelho
+        let missing = songs.filter { player.localFileURL(for: $0.id) == nil }
+        if !missing.isEmpty {
+            loadingText = missing.count == 2 ? "Baixando as duas faixas…" : "Baixando a faixa…"
+            for song in missing { _ = await player.ensureLocalFile(for: song, protecting: keep) }
         }
-        spectralA = await load(entry.fromSongId, bpm: entry.bpmA)
-        spectralB = await load(entry.toSongId, bpm: entry.bpmB)
+
+        // 2) Ondas das duas faixas em paralelo
+        func spectrum(_ id: String, bpm: Double) async -> TrackSpectralData? {
+            guard let url = player.localFileURL(for: id) else { return nil }
+            if let cached = await SpectralWaveformExtractor.shared.cached(songId: id) { return cached }
+            loadingText = "Analisando as ondas…"
+            return await SpectralWaveformExtractor.shared.loadOrExtract(songId: id, fileURL: url, bpmHint: bpm, priority: .userInitiated)
+        }
+        async let a = spectrum(entry.fromSongId, bpm: entry.bpmA)
+        async let b = spectrum(entry.toSongId, bpm: entry.bpmB)
+        (spectralA, spectralB) = await (a, b)
+
+        // 3) Motor local: análise no aparelho para a faixa que o servidor ainda não analisou
+        if let store = player.analysisStore {
+            for id in [entry.fromSongId, entry.toSongId] where store.metadata(for: id) == nil {
+                if let url = player.localFileURL(for: id) {
+                    loadingText = "Analisando a faixa…"
+                    _ = await store.ensureAnalyzed(songId: id, localURL: url)
+                }
+            }
+        }
+        loadingText = nil
         missingFiles = (spectralA == nil || spectralB == nil)
     }
 
@@ -683,5 +724,81 @@ final class NeedleTracker {
         if abs(target - next) > 0.2 { next = target }
         displayed = max(current, next)
         return displayed ?? target
+    }
+}
+
+
+// MARK: - Barras planas em todo o app (sem a barra de navegação de vidro do sistema)
+
+private struct FlatNavigationBarModifier<Trailing: View>: ViewModifier {
+    let title: String
+    @ViewBuilder let trailing: () -> Trailing
+    @Environment(\.appTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .navigationBarBackButtonHidden(true)
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                FlatTopBar(title: title, trailing: trailing)
+                    .background(theme.background)
+            }
+    }
+}
+
+/// Barra superior de uma folha (sheet): ação à esquerda e/ou à direita em botões planos de texto.
+private struct FlatSheetBarModifier: ViewModifier {
+    let title: String
+    let leading: (title: String, action: () -> Void)?
+    let trailing: (title: String, action: () -> Void)?
+    @Environment(\.appTheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                ZStack {
+                    Text(title).font(.headline).foregroundStyle(.white).lineLimit(1)
+                    HStack {
+                        if let leading { textButton(leading.title, leading.action) }
+                        Spacer()
+                        if let trailing { textButton(trailing.title, trailing.action) }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .frame(minHeight: 52)
+                .background(theme.sheetBackground)
+            }
+    }
+
+    private func textButton(_ text: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(text)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(theme.circleButtonFill, in: Capsule())
+                .overlay(Capsule().strokeBorder(theme.circleButtonStroke, lineWidth: theme.isOLED ? 0.8 : 0))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+extension View {
+    /// Voltar, título e ações em botões planos do app, no lugar da barra de navegação de vidro do sistema.
+    func flatNavigationBar<Trailing: View>(_ title: String = "", @ViewBuilder trailing: @escaping () -> Trailing) -> some View {
+        modifier(FlatNavigationBarModifier(title: title, trailing: trailing))
+    }
+
+    func flatNavigationBar(_ title: String = "") -> some View {
+        modifier(FlatNavigationBarModifier(title: title, trailing: { EmptyView() }))
+    }
+
+    /// Barra superior plana para folhas, com botões de texto (ex.: Cancelar à esquerda, OK à direita).
+    func flatSheetBar(_ title: String, leading: (title: String, action: () -> Void)? = nil,
+                      trailing: (title: String, action: () -> Void)? = nil) -> some View {
+        modifier(FlatSheetBarModifier(title: title, leading: leading, trailing: trailing))
     }
 }

@@ -87,9 +87,7 @@ struct GenrePickerSheet: View {
                 .themedListRow(theme)
             }
             .themedListSurface(theme)
-            .navigationTitle(request.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("OK") { dismiss() } } }
+            .flatSheetBar(request.title, trailing: ("OK", { dismiss() }))
         }
         .themedSheetBackground(theme)
         .preferredColorScheme(.dark)

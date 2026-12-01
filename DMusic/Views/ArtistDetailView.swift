@@ -85,8 +85,7 @@ struct ArtistDetailView: View {
                 ContentUnavailableView("Nenhum álbum encontrado", systemImage: "music.mic")
             }
         }
-        .navigationTitle(name)
-        .navigationBarTitleDisplayMode(.inline)
+        .flatNavigationBar(name)
         .playerBottomSpace()
         .onAppear { player.visibleDetailId = "artist:\(name.lowercased())" }
         .onDisappear { if player.visibleDetailId == "artist:\(name.lowercased())" { player.visibleDetailId = nil } }

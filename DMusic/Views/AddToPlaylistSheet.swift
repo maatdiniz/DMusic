@@ -32,9 +32,8 @@ struct AddToPlaylistSheet: View {
                 if let error { Section { Text(error).foregroundStyle(.red) }.themedListRow(theme) }
             }
             .themedListSurface(theme)
-            .navigationTitle(songs.count == 1 ? "Adicionar à playlist" : "Adicionar \(songs.count) faixas")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } } }
+            .flatSheetBar(songs.count == 1 ? "Adicionar à playlist" : "Adicionar \(songs.count) faixas",
+                          leading: ("Cancelar", { dismiss() }))
             .task { if let c = auth.client { playlists = (try? await c.playlists()) ?? [] } }
         }
         .themedSheetBackground(theme)

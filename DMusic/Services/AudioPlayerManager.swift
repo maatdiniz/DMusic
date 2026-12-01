@@ -70,6 +70,7 @@ final class AudioPlayerManager {
                 preparedMixHint = nil
                 automixBadge = nil
                 activeTransitionPlan = nil
+                baseTransitionPlan = nil
                 resetCoverStage()
             }
             preloadNextInGapless()
@@ -81,6 +82,8 @@ final class AudioPlayerManager {
     var automixBadge: AutomixIndicatorBadge?
     /// Plano de transição armado para a faixa atual (usado para limitar o slider antes da transição e colorir a zona de rampa de BPM).
     var activeTransitionPlan: TransitionPlan?
+    /// Plano original (antes de eventual encurtamento de `rampStartSec` por seek) para restaurar a rampa ao voltar a barra.
+    @ObservationIgnored private var baseTransitionPlan: TransitionPlan?
     /// Estado visual das capas A & B na transição DJ (idle -> ramping -> mixing -> settling -> idle).
     var coverStageMode: CoverStageMode = .idle
     var stageCoverArtA: String? = nil
@@ -329,6 +332,28 @@ final class AudioPlayerManager {
         return queue[idx]
     }
 
+    /// Índice real na `queue` da próxima faixa já engatada/travada com a atual na fase de ajuste de BPM (`.ramping`).
+    /// Retorna `nil` fora da rampa ou imediatamente quando o usuário volta a barra para antes da rampa.
+    var lockedNextIndex: Int? {
+        guard coverStageMode == .ramping,
+              let nextIdx = nextAutoIndex(),
+              nextIdx != currentIndex,
+              queue.indices.contains(nextIdx) else { return nil }
+        if let planId = activeTransitionPlan?.trackB.id, queue[nextIdx].id != planId {
+            return nil
+        }
+        return nextIdx
+    }
+
+    /// Próxima faixa agrupada e travada junto com a faixa atual na Fila de Reprodução.
+    var lockedNextSong: Song? {
+        lockedNextIndex.map { queue[$0] }
+    }
+
+    var isNextTrackLocked: Bool {
+        lockedNextIndex != nil
+    }
+
     var effectivePlaybackSource: PlaybackSource? {
         if let playbackSource { return playbackSource }
         if let s = currentSong, let albumId = s.albumId {
@@ -492,6 +517,7 @@ final class AudioPlayerManager {
                 // Deck B já assumiu a barra de progresso — limpa o plano da Faixa A para não desenhar
                 // a zona colorida de rampa da faixa anterior sobre a barra da nova faixa.
                 self.activeTransitionPlan = nil
+                self.baseTransitionPlan = nil
                 if let p = plan {
                     let vol = AutomixVolumeCurve(rawValue: p.mix.volumeCurve ?? "")?.title ?? "Sobrepor"
                     let eq = AutomixEQStyle(rawValue: p.mix.eqStyle ?? "")?.title ?? "Troca de Grave central"
@@ -571,6 +597,7 @@ final class AudioPlayerManager {
             self.duration = Double(self.queue[idx].duration ?? 0)
             self.preparedMixHint = nil
             self.activeTransitionPlan = nil
+            self.baseTransitionPlan = nil
             self.listened = 0
             self.lastTick = 0
             self.songStart = Date()
@@ -619,6 +646,7 @@ final class AudioPlayerManager {
             self.preparedMixHint = nil
             self.automixBadge = nil
             self.activeTransitionPlan = nil
+            self.baseTransitionPlan = nil
             self.isPlaying = true
             if let cur = self.currentSong {
                 self.songBecameActive(cur, resetListeningStats: false)
@@ -629,6 +657,7 @@ final class AudioPlayerManager {
             guard let self else { return }
             self.preparedMixHint = nil
             self.activeTransitionPlan = nil
+            self.baseTransitionPlan = nil
             self.resetCoverStage()
             if !self.sleepAtEndOfTrack, let nextIdx = self.nextAutoIndex() {
                 self.load(index: nextIdx, autoplay: true)
@@ -762,11 +791,12 @@ final class AudioPlayerManager {
         guard let current = currentSong else { return }
         if let focus {
             MixFocusPreference.record(focus)
-            activeGenreFocus = SmartShuffler.GenreFocus.make(anchor: current, mode: focus, families: families)
+            activeGenreFocus = SmartShuffler.GenreFocus.make(anchor: current, mode: focus, families: families, energy: energy(of: current))
         }
 
+        let protectedCount = max(priorityCount, lockedNextIndex == currentIndex + 1 ? 1 : 0)
         let priorityStart = currentIndex + 1
-        let priorityEnd = min(queue.count, priorityStart + priorityCount)
+        let priorityEnd = min(queue.count, priorityStart + protectedCount)
         let prioritySongs = priorityStart < priorityEnd ? Array(queue[priorityStart..<priorityEnd]) : []
         let priorityIds = Set(prioritySongs.map(\.id))
 
@@ -776,6 +806,9 @@ final class AudioPlayerManager {
         var remaining = poolSource.filter { seen.insert($0.id).inserted }
         if focus == .strictGenre {
             remaining = filterForStrictGenre(remaining, families: activeGenreFocus.anchorFamilies, keeping: nil)
+        }
+        if focus == .strictEnergy, let e = activeGenreFocus.anchorEnergy {
+            remaining = filterForStrictEnergy(remaining, around: e, keeping: nil)
         }
         guard !remaining.isEmpty else {
             syncMetadataAndRefreshShuffleIfNeeded(source: playbackSource, originalCount: originalQueue.count)
@@ -920,40 +953,51 @@ final class AudioPlayerManager {
         return GenreFamily.allCases.filter { set.contains($0) }
     }
 
-    /// Opções de foco de gênero para uma faixa de referência. Cada gênero da faixa pode ser escolhido sozinho
-    /// ou em conjunto. `launch(modo, famílias)` roda a ação (iniciar um mix ou reordenar a fila).
-    /// A escolha mais frequente do usuário vem marcada como sugestão.
+    /// Energia (0…1) da faixa segundo a análise, se houver.
+    func energy(of song: Song) -> Double? {
+        analysisStore?.metadata(for: song.id)?.energy
+    }
+
+    private func energyLabel(_ e: Double) -> String {
+        let level = e < 0.34 ? "baixa" : (e < 0.67 ? "média" : "alta")
+        return "Energia \(level) (\(String(format: "%.2f", e)))"
+    }
+
+    /// Opções de foco para uma faixa de referência: cada gênero dela (sozinho ou todos juntos) e a energia da faixa.
+    /// `launch(modo, famílias)` roda a ação (iniciar um mix ou reordenar a fila). A escolha mais frequente do usuário
+    /// vem marcada como sugestão.
     func genreFocusItems(for song: Song, launch: @escaping (SmartShuffler.MixFocus, Set<GenreFamily>?) -> Void) -> [ActionMenuItem] {
         let fams = genreFamilies(of: song)
+        let songEnergy = energy(of: song)
         let preferred = MixFocusPreference.preferred
 
-        func options(_ mode: SmartShuffler.MixFocus, verb: String, icon: String) -> [ActionMenuItem] {
+        /// Filhos de "Focar em…" / "Só…": os gêneros da faixa e, se a análise tem a energia, a energia dela.
+        func children(genre: SmartShuffler.MixFocus, energyMode: SmartShuffler.MixFocus, icon: String) -> [ActionMenuItem] {
             var list: [ActionMenuItem] = []
             if fams.count > 1 {
                 list.append(ActionMenuItem(title: fams.map(\.rawValue).joined(separator: " + "), subtitle: "Todos os gêneros da faixa",
-                                           systemImage: icon, style: .accent) { launch(mode, Set(fams)) })
+                                           systemImage: icon, style: .accent) { launch(genre, Set(fams)) })
             }
             for f in fams {
-                list.append(ActionMenuItem(title: f.rawValue, systemImage: icon) { launch(mode, [f]) })
+                list.append(ActionMenuItem(title: f.rawValue, systemImage: icon) { launch(genre, [f]) })
+            }
+            if let songEnergy {
+                list.append(ActionMenuItem(title: "Energia da faixa", subtitle: energyLabel(songEnergy),
+                                           systemImage: "bolt.fill") { launch(energyMode, nil) })
             }
             return list
         }
 
         var items: [ActionMenuItem] = []
-        if !fams.isEmpty {
-            let label = fams.map(\.rawValue).joined(separator: ", ")
-            let focus = options(.genre, verb: "Focar", icon: "scope")
-            let only = options(.strictGenre, verb: "Só", icon: "line.3.horizontal.decrease.circle")
-            items.append(focus.count == 1
-                ? ActionMenuItem(title: "Focar em \(label)", subtitle: "Prioriza o gênero; vizinhos entram só quando faltar",
-                                 systemImage: "scope", style: .accent, isSelected: preferred == .genre, children: nil) { launch(.genre, Set(fams)) }
-                : ActionMenuItem(title: "Focar em…", subtitle: "Prioriza o gênero escolhido; vizinhos entram só quando faltar",
-                                 systemImage: "scope", style: .accent, isSelected: preferred == .genre, children: focus))
-            items.append(only.count == 1
-                ? ActionMenuItem(title: "Só \(label)", subtitle: "Deixa o resto da biblioteca de fora",
-                                 systemImage: "line.3.horizontal.decrease.circle", isSelected: preferred == .strictGenre, children: nil) { launch(.strictGenre, Set(fams)) }
-                : ActionMenuItem(title: "Só…", subtitle: "Deixa o resto da biblioteca de fora",
-                                 systemImage: "line.3.horizontal.decrease.circle", isSelected: preferred == .strictGenre, children: only))
+        let focus = children(genre: .genre, energyMode: .energy, icon: "scope")
+        let only = children(genre: .strictGenre, energyMode: .strictEnergy, icon: "line.3.horizontal.decrease.circle")
+        if !focus.isEmpty {
+            items.append(ActionMenuItem(title: "Focar em…", subtitle: "Prioriza o escolhido; o resto entra só quando faltar",
+                                        systemImage: "scope", style: .accent,
+                                        isSelected: preferred == .genre || preferred == .energy, children: focus))
+            items.append(ActionMenuItem(title: "Só…", subtitle: "Deixa o resto da biblioteca de fora",
+                                        systemImage: "line.3.horizontal.decrease.circle",
+                                        isSelected: preferred == .strictGenre || preferred == .strictEnergy, children: only))
         }
         items.append(ActionMenuItem(title: "Variar entre gêneros", subtitle: "Só BPM, tom, vibe e energia",
                                     systemImage: "shuffle", isSelected: preferred == .variety) { launch(.variety, nil) })
@@ -972,7 +1016,7 @@ final class AudioPlayerManager {
                 Task { await startFullLibraryDJMix(startingWith: song, focus: mode, families: chosen) }
             }
         }
-        guard !fams.isEmpty else { launch(.variety, nil); return }
+        guard !fams.isEmpty || energy(of: song) != nil else { launch(.variety, nil); return }
 
         let request = ActionMenuRequest(
             header: ActionMenuHeader(title: song.title, subtitle: "Gênero: \(fams.map(\.rawValue).joined(separator: ", "))", coverArt: song.coverArt),
@@ -985,6 +1029,24 @@ final class AudioPlayerManager {
             try? await Task.sleep(for: .milliseconds(380))
             self?.actionMenu = request
         }
+    }
+
+    /// Mantém só faixas com energia parecida com a da âncora (±0,15; amplia para ±0,25 se sobrarem poucas). Faixas sem
+    /// energia analisada ficam de fora.
+    private func filterForStrictEnergy(_ songs: [Song], around e0: Double, keeping anchorId: String?) -> [Song] {
+        func within(_ tol: Double) -> [Song] {
+            songs.filter { song in
+                if song.id == anchorId { return true }
+                guard let e = analysisStore?.metadata(for: song.id)?.energy else { return false }
+                return abs(e - e0) <= tol
+            }
+        }
+        var out = within(0.15)
+        if out.count < GenreLibrary.minimumPool {
+            out = within(0.25)
+            logEvent("SHUFFLE", "Só energia: poucas faixas, faixa ampliada para ±0,25", detail: "Energia da faixa inicial: \(String(format: "%.2f", e0)) • \(out.count) faixas")
+        }
+        return out
     }
 
     /// Mantém só faixas das famílias escolhidas; se sobrarem poucas, soma famílias vizinhas.
@@ -1010,11 +1072,13 @@ final class AudioPlayerManager {
                     focus: SmartShuffler.MixFocus = .variety, families: Set<GenreFamily>? = nil) {
         var pool = contextSongs.isEmpty ? [song] : contextSongs
         let chosenFamilies = families ?? Set(genreFamilies(of: song))
+        let songEnergy = energy(of: song)
         if focus == .strictGenre { pool = filterForStrictGenre(pool, families: chosenFamilies, keeping: song.id) }
+        if focus == .strictEnergy, let e = songEnergy { pool = filterForStrictEnergy(pool, around: e, keeping: song.id) }
         let idx = pool.firstIndex(where: { $0.id == song.id }) ?? 0
         shuffle = true
         if !automixEnabled { automixEnabled = true }
-        pendingGenreFocus = SmartShuffler.GenreFocus.make(anchor: song, mode: focus, families: families)
+        pendingGenreFocus = SmartShuffler.GenreFocus.make(anchor: song, mode: focus, families: families, energy: songEnergy)
         play(songs: pool, startAt: idx, source: .djMix(seedTitle: song.title))
     }
 
@@ -1048,13 +1112,15 @@ final class AudioPlayerManager {
         } else if !knownIds.contains(song.id) {
             allSongs.insert(song, at: 0)
         }
+        let songEnergy = energy(of: song)
         if focus == .strictGenre {
             allSongs = filterForStrictGenre(allSongs, families: families ?? Set(genreFamilies(of: song)), keeping: song.id)
         }
+        if focus == .strictEnergy, let e = songEnergy { allSongs = filterForStrictEnergy(allSongs, around: e, keeping: song.id) }
         let idx = allSongs.firstIndex(where: { $0.id == song.id }) ?? 0
         shuffle = true
         if !automixEnabled { automixEnabled = true }
-        pendingGenreFocus = SmartShuffler.GenreFocus.make(anchor: song, mode: focus, families: families)
+        pendingGenreFocus = SmartShuffler.GenreFocus.make(anchor: song, mode: focus, families: families, energy: songEnergy)
         play(songs: allSongs, startAt: idx, source: .djMix(seedTitle: song.title))
     }
 
@@ -1115,6 +1181,14 @@ final class AudioPlayerManager {
         return nil
     }
 
+    /// Garante o arquivo local da faixa (para editar e ouvir a mixagem): usa o que já está em cache ou em downloads e só
+    /// baixa para o cache se faltar. Devolve `false` se não foi possível (sem rede, por exemplo).
+    func ensureLocalFile(for song: Song, protecting: Set<String>) async -> Bool {
+        if localFileURL(for: song.id) != nil { return true }
+        await recents?.cache(song, protecting: protecting, forceForAutomix: true)
+        return localFileURL(for: song.id) != nil
+    }
+
     func localFileURL(for songId: String) -> URL? {
         downloads?.localURL(for: songId) ?? recents?.localURL(for: songId)
     }
@@ -1147,6 +1221,7 @@ final class AudioPlayerManager {
         preparedMixHint = nil
         automixBadge = nil
         activeTransitionPlan = nil
+        baseTransitionPlan = nil
         resetCoverStage()
 
         consumePriority(movingTo: index)
@@ -1648,6 +1723,7 @@ final class AudioPlayerManager {
         guard !Task.isCancelled, currentSong?.id == songA.id, usingEngineMode, shouldUseAutomix else { return }
         let resolvedPlan = preparedPlan ?? plan
         activeTransitionPlan = resolvedPlan
+        baseTransitionPlan = plan
         preparedPairContext = (from: songA, to: songB, appliedOverride: appliedOverride)
 
         let outStr = Self.formatMMSS(resolvedPlan.trackA.mixStartSec)
@@ -1785,7 +1861,7 @@ final class AudioPlayerManager {
     }
 
     func seek(to seconds: Double) {
-        let existingPlan = activeTransitionPlan
+        let existingPlan = baseTransitionPlan ?? activeTransitionPlan
         let clampedSeconds: Double
         if shouldUseAutomix, let plan = existingPlan, plan.trackA.mixStartSec > 4.0 {
             // Se o usuário arrastou até perto ou depois do ponto de mixagem, posiciona 3 s antes
@@ -1806,6 +1882,10 @@ final class AudioPlayerManager {
                    plan.trackA.id == cur.id,
                    plan.trackB.id == nextSong.id,
                    let fileB = openEngineFile(for: nextSong.id) {
+                    let outStr = Self.formatMMSS(plan.trackA.mixStartSec)
+                    let r = plan.sync.targetRateA
+                    let icon = r > 1.003 ? "arrowtriangle.up.fill" : (r < 0.997 ? "arrowtriangle.down.fill" : "waveform")
+                    automixBadge = AutomixIndicatorBadge(text: "SYNC \(outStr)", icon: icon, kind: .armed)
                     automixPrepareTask?.cancel()
                     automixPrepareTask = Task {
                         let preparedPlan = await automixEngine.prepareIncoming(fileB: fileB, songId: nextSong.id, plan: plan)
@@ -1815,6 +1895,7 @@ final class AudioPlayerManager {
                 } else {
                     preparedMixHint = nil
                     activeTransitionPlan = nil
+                    baseTransitionPlan = nil
                     automixBadge = nil
                     automixPrepareTask?.cancel()
                     automixPrepareTask = Task {
@@ -1824,6 +1905,7 @@ final class AudioPlayerManager {
             } else {
                 preparedMixHint = nil
                 activeTransitionPlan = nil
+                baseTransitionPlan = nil
                 automixBadge = nil
             }
         } else {
@@ -1838,7 +1920,8 @@ final class AudioPlayerManager {
         shuffle.toggle()
         if !shuffle { reorderTask?.cancel() }
         guard !queue.isEmpty, let current = currentSong else { return }
-        let priorityEnd = min(currentIndex + 1 + priorityCount, queue.count)
+        let protectedCount = max(priorityCount, lockedNextIndex == currentIndex + 1 ? 1 : 0)
+        let priorityEnd = min(currentIndex + 1 + protectedCount, queue.count)
         let prioritySongs = currentIndex + 1 < priorityEnd ? Array(queue[(currentIndex + 1)..<priorityEnd]) : []
 
         if shuffle {
@@ -1886,9 +1969,10 @@ final class AudioPlayerManager {
 
     /// Reorganiza as próximas faixas da fila aleatória com `SmartShuffler` (em segundo plano, sem travar a interface).
     private func reorderUpcomingSmart(reason: String = "Reordenou fila para Automix") {
+        let protectedCount = max(priorityCount, lockedNextIndex == currentIndex + 1 ? 1 : 0)
         guard shuffle, let store = analysisStore, let current = currentSong,
-              currentIndex + 1 + priorityCount < queue.count else { return }
-        let keepEnd = currentIndex + 1 + priorityCount
+              currentIndex + 1 + protectedCount < queue.count else { return }
+        let keepEnd = currentIndex + 1 + protectedCount
         let keptPrefix = Array(queue[0..<keepEnd])
         let tail = Array(queue[keepEnd..<queue.count])
         let anchor = keptPrefix.last ?? current
@@ -1924,20 +2008,32 @@ final class AudioPlayerManager {
 
     // MARK: Fila (queue)
 
-    /// Faixas que vêm depois da atual, com o índice real na fila.
+    /// Faixas que vêm depois da atual (e depois da próxima travada no agrupamento de rampa), com o índice real na fila.
     var upcoming: [(index: Int, song: Song)] {
-        guard currentIndex + 1 < queue.count else { return [] }
-        return (currentIndex + 1..<queue.count).map { ($0, queue[$0]) }
+        let start = currentIndex + (lockedNextIndex == currentIndex + 1 ? 2 : 1)
+        guard start < queue.count else { return [] }
+        return (start..<queue.count).map { ($0, queue[$0]) }
     }
 
     /// Reconstrói o pré-carregamento (Gapless ou Automix Deck B) depois de qualquer alteração na fila.
     private func queueChanged() {
         saveState()
         if usingEngineMode {
+            // Se a próxima faixa imediata continua a mesma já armada no motor (ex.: faixa inserida
+            // após o agrupamento travado ou edição mais abaixo na fila), preserva a rampa e o plano!
+            if shouldUseAutomix,
+               let curId = currentSong?.id,
+               let nextId = nextSongInQueue?.id,
+               let plan = activeTransitionPlan,
+               plan.trackA.id == curId,
+               plan.trackB.id == nextId {
+                return
+            }
             automixPrepareTask?.cancel()
             automixEngine.clearPreparedIncoming()
             preparedMixHint = nil
             activeTransitionPlan = nil
+            baseTransitionPlan = nil
             if coverStageMode == .ramping {
                 resetCoverStage()
             }
@@ -1954,6 +2050,21 @@ final class AudioPlayerManager {
 
     func playNext(_ song: Song) {
         guard currentSong != nil else { play(songs: [song]); return }
+        if let lockedIdx = lockedNextIndex {
+            if lockedIdx == currentIndex + 1 {
+                // Próxima faixa travada na rampa: a nova entra imediatamente depois do agrupamento.
+                let insertAt = min(currentIndex + 2, queue.count)
+                queue.insert(song, at: insertAt)
+                priorityCount = max(priorityCount, 1) + 1
+            } else {
+                // Caso repeatAll na última faixa (lockedIdx == 0): insere logo após a faixa travada sem furar sua vez.
+                let insertAt = min(lockedIdx + 1, queue.count)
+                queue.insert(song, at: insertAt)
+                if insertAt <= currentIndex { currentIndex += 1 }
+            }
+            queueChanged()
+            return
+        }
         queue.insert(song, at: currentIndex + 1)
         priorityCount += 1
         promoteToEngineForQueuedMixIfNeeded()
@@ -2004,7 +2115,7 @@ final class AudioPlayerManager {
     }
 
     func removeFromQueue(at index: Int) {
-        guard queue.indices.contains(index), index != currentIndex else { return }
+        guard queue.indices.contains(index), index != currentIndex, index != lockedNextIndex else { return }
         if priorityCount > 0, index > currentIndex, index <= currentIndex + priorityCount { priorityCount -= 1 }
         queue.remove(at: index)
         if index < currentIndex { currentIndex -= 1 }
@@ -2013,22 +2124,26 @@ final class AudioPlayerManager {
 
     /// `source`/`destination` são índices reais da fila (apenas a parte "a seguir" é reordenável).
     func moveInQueue(from source: IndexSet, to destination: Int) {
+        let lockedAfterCurrent = (lockedNextIndex == currentIndex + 1)
+        if lockedAfterCurrent, source.contains(currentIndex + 1) { return }
+        let clampedDestination = lockedAfterCurrent ? max(destination, currentIndex + 2) : destination
         var order = Array(queue.indices)
         let moving = source.sorted().map { order[$0] }
-        let before = source.filter { $0 < destination }.count
+        let before = source.filter { $0 < clampedDestination }.count
         for i in source.sorted(by: >) { order.remove(at: i) }
-        order.insert(contentsOf: moving, at: destination - before)
+        order.insert(contentsOf: moving, at: clampedDestination - before)
         guard let newCurrent = order.firstIndex(of: currentIndex) else { return }
         queue = order.map { queue[$0] }
         currentIndex = newCurrent
-        priorityCount = 0
+        priorityCount = lockedAfterCurrent ? min(priorityCount, 1) : 0
         queueChanged()
     }
 
     func clearUpcoming() {
-        guard currentIndex + 1 < queue.count else { return }
-        queue.removeSubrange((currentIndex + 1)...)
-        priorityCount = 0
+        let start = currentIndex + (lockedNextIndex == currentIndex + 1 ? 2 : 1)
+        guard start < queue.count else { return }
+        queue.removeSubrange(start...)
+        priorityCount = (lockedNextIndex == currentIndex + 1) ? min(priorityCount, 1) : 0
         queueChanged()
     }
 
@@ -2104,6 +2219,7 @@ final class AudioPlayerManager {
         preparedMixHint = nil
         automixBadge = nil
         activeTransitionPlan = nil
+        baseTransitionPlan = nil
         resetCoverStage()
         activeItem = nil
         preloadedIndex = nil

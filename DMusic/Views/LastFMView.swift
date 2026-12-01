@@ -95,8 +95,7 @@ struct LastFMView: View {
             .themedListRow(theme)
         }
         .themedListSurface(theme)
-        .navigationTitle("Last.fm e Scrobbles")
-        .navigationBarTitleDisplayMode(.inline)
+        .flatNavigationBar("Last.fm e Scrobbles")
         .textInputAutocapitalization(.never).autocorrectionDisabled()
         .onAppear { apiKey = scrobbler.apiKey; secret = scrobbler.secret }
     }

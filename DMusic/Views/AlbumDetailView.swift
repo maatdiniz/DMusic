@@ -138,30 +138,27 @@ struct AlbumDetailView: View {
             }
         }
         .themedNavigationSurface(theme)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    let all = songs
-                    player.actionMenu = ActionMenuRequest(
-                        header: ActionMenuHeader(
-                            title: current.displayName,
-                            subtitle: ArtistParser.displayString(from: current.artist),
-                            coverArt: current.coverArt,
-                            badges: ["\(all.count) faixas"]
-                        ),
-                        sections: [[
-                            ActionMenuItem(title: "Tocar a seguir", systemImage: "text.insert") { for s in all.reversed() { player.playNext(s) } },
-                            ActionMenuItem(title: "Adicionar à fila", systemImage: "text.append") { for s in all { player.addToQueue(s) } },
-                            ActionMenuItem(title: "Adicionar à playlist", systemImage: "music.note.list") { player.presentPlaylistPicker(for: all) },
-                            ActionMenuItem(title: "Gêneros do álbum", subtitle: "Ajustar para o Automix", systemImage: "tag") {
-                                player.presentGenrePicker(title: current.displayName, songs: all, albumId: albumId)
-                            },
-                        ]]
-                    )
-                } label: { Image(systemName: "ellipsis.circle") }
-                .disabled(songs.isEmpty)
+        .flatNavigationBar("") {
+            FlatTopBarButton(systemImage: "ellipsis", accessibility: "Mais opções") {
+                let all = songs
+                player.actionMenu = ActionMenuRequest(
+                    header: ActionMenuHeader(
+                        title: current.displayName,
+                        subtitle: ArtistParser.displayString(from: current.artist),
+                        coverArt: current.coverArt,
+                        badges: ["\(all.count) faixas"]
+                    ),
+                    sections: [[
+                        ActionMenuItem(title: "Tocar a seguir", systemImage: "text.insert") { for s in all.reversed() { player.playNext(s) } },
+                        ActionMenuItem(title: "Adicionar à fila", systemImage: "text.append") { for s in all { player.addToQueue(s) } },
+                        ActionMenuItem(title: "Adicionar à playlist", systemImage: "music.note.list") { player.presentPlaylistPicker(for: all) },
+                        ActionMenuItem(title: "Gêneros do álbum", subtitle: "Ajustar para o Automix", systemImage: "tag") {
+                            player.presentGenrePicker(title: current.displayName, songs: all, albumId: albumId)
+                        },
+                    ]]
+                )
             }
+            .disabled(songs.isEmpty)
         }
         .playerBottomSpace()
         .onAppear { player.visibleDetailId = "album:\(albumId)" }

@@ -15,6 +15,9 @@ nonisolated enum SmartShuffler {
         var families: Set<GenreFamily> = []
         var anchorFamilies: Set<GenreFamily> = []
         var genreWeight: Double = 0 // 0 = variar entre gêneros; 1 = priorizar a família da âncora
+        // Foco de energia: energia da faixa âncora e peso (0 = sem foco)
+        var anchorEnergy: Double? = nil
+        var energyWeight: Double = 0
     }
 
     /// Como a fila deve tratar gênero ao começar um Mix DJ a partir de uma faixa.
@@ -22,19 +25,31 @@ nonisolated enum SmartShuffler {
         case variety      // só som (BPM, tom, vibe, energia): comportamento antigo
         case genre        // prioriza o(s) gênero(s) da faixa inicial, mas deixa vizinhos entrarem
         case strictGenre  // só faixas do(s) gênero(s) da faixa inicial (ampliando com vizinhos se faltar)
+        case energy       // prioriza faixas com energia parecida com a da faixa inicial
+        case strictEnergy // só faixas com energia parecida com a da faixa inicial
     }
 
     struct GenreFocus: Sendable {
         var weight: Double
         var anchorFamilies: Set<GenreFamily>
+        var energyWeight: Double = 0
+        var anchorEnergy: Double? = nil
         static let none = GenreFocus(weight: 0, anchorFamilies: [])
 
-        /// `families` escolhe explicitamente quais famílias focar; sem ele vale o conjunto de gêneros da âncora.
-        static func make(anchor: Song?, mode: MixFocus, families: Set<GenreFamily>? = nil) -> GenreFocus {
-            guard mode != .variety else { return .none }
-            let base = families ?? anchor.map { Set(GenreTaxonomy.tags(for: $0).map(\.family)) } ?? []
-            let fams = base.subtracting([.other])
-            return fams.isEmpty ? .none : GenreFocus(weight: 1, anchorFamilies: fams)
+        /// `families` escolhe explicitamente quais famílias focar; sem ele vale o conjunto de gêneros da âncora. Nos
+        /// modos de energia vale `energy` (a energia da faixa inicial, 0…1).
+        static func make(anchor: Song?, mode: MixFocus, families: Set<GenreFamily>? = nil, energy: Double? = nil) -> GenreFocus {
+            switch mode {
+            case .variety:
+                return .none
+            case .energy, .strictEnergy:
+                guard let energy else { return .none }
+                return GenreFocus(weight: 0, anchorFamilies: [], energyWeight: 1, anchorEnergy: energy)
+            case .genre, .strictGenre:
+                let base = families ?? anchor.map { Set(GenreTaxonomy.tags(for: $0).map(\.family)) } ?? []
+                let fams = base.subtracting([.other])
+                return fams.isEmpty ? .none : GenreFocus(weight: 1, anchorFamilies: fams)
+            }
         }
     }
 
@@ -45,6 +60,13 @@ nonisolated enum SmartShuffler {
         if !x.isDisjoint(with: y) { return 1 }
         for f in x where f.neighbors.contains(where: { y.contains($0) }) { return 0.4 }
         return 0
+    }
+
+    /// Ajuste de pontos pelo foco de energia: de +15 (mesma energia) a −15 (a 0,35 ou mais de distância da faixa inicial).
+    static func energyFocusAdjustment(to b: TrackMeta) -> Double {
+        guard b.energyWeight > 0, let e0 = b.anchorEnergy else { return 0 }
+        let affinity = max(0, 1 - abs(b.energy - e0) / 0.35)
+        return b.energyWeight * (30.0 * affinity - 15.0)
     }
 
     /// Ajuste de pontos pelo foco de gênero: de +12 (mesma família) a −22 (sem relação). Peso 0 não muda nada.
@@ -190,7 +212,7 @@ nonisolated enum SmartShuffler {
                 vibePts -= 30.0 * clash
             }
             let genreBonus = sameGenre ? 4.0 : 0.0
-            let total = min(100.0, max(0.0, bpmPts + camPts + engPts + vibePts + genreBonus + genreAdjustment(from: a, to: b)))
+            let total = min(100.0, max(0.0, bpmPts + camPts + engPts + vibePts + genreBonus + genreAdjustment(from: a, to: b) + energyFocusAdjustment(to: b)))
             return ScoreBreakdown(
                 bpmPoints: bpmPts,
                 camelotPoints: camPts,
@@ -205,7 +227,7 @@ nonisolated enum SmartShuffler {
             let camPts = camelotScore(keyA: a.camelot, keyB: b.camelot)
             let engPts = energyScore(energyA: a.energy, energyB: b.energy)
             let genreBonus = sameGenre ? 5.0 : 0.0
-            let total = min(75.0, max(0.0, (bpmPts + camPts + engPts + genreBonus) * 0.75 + genreAdjustment(from: a, to: b) * 0.75))
+            let total = min(75.0, max(0.0, (bpmPts + camPts + engPts + genreBonus) * 0.75 + (genreAdjustment(from: a, to: b) + energyFocusAdjustment(to: b)) * 0.75))
             return ScoreBreakdown(
                 bpmPoints: bpmPts,
                 camelotPoints: camPts,
@@ -295,7 +317,9 @@ nonisolated enum SmartShuffler {
             genre: normalizedGenre(genre),
             families: families,
             anchorFamilies: focus.anchorFamilies,
-            genreWeight: focus.weight
+            genreWeight: focus.weight,
+            anchorEnergy: focus.anchorEnergy,
+            energyWeight: focus.energyWeight
         )
     }
 

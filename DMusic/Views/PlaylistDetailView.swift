@@ -76,8 +76,7 @@ struct PlaylistDetailView: View {
         }
         .themedNavigationSurface(theme)
         .overlay { if loading { ProgressView() } }
-        .navigationTitle(playlist.name)
-        .navigationBarTitleDisplayMode(.inline)
+        .flatNavigationBar(playlist.name)
         .playerBottomSpace()
         .onAppear { player.visibleDetailId = "playlist:\(playlist.id)" }
         .onDisappear { if player.visibleDetailId == "playlist:\(playlist.id)" { player.visibleDetailId = nil } }

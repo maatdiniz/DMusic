@@ -42,12 +42,12 @@ actor SpectralWaveformExtractor {
         memoryCache[songId]
     }
 
-    func loadOrExtract(songId: String, fileURL: URL, bpmHint: Double) async -> TrackSpectralData? {
+    func loadOrExtract(songId: String, fileURL: URL, bpmHint: Double, priority: TaskPriority = .utility) async -> TrackSpectralData? {
         if let hit = memoryCache[songId] { return hit }
         if let task = inFlight[songId] { return await task.value }
 
         let diskURL = cacheDir.appendingPathComponent("\(safeFilename(songId)).wf")
-        let task = Task.detached(priority: .utility) { () -> TrackSpectralData? in
+        let task = Task.detached(priority: priority) { () -> TrackSpectralData? in
             if let fromDisk = Self.readFromDisk(url: diskURL, songId: songId) {
                 return fromDisk
             }
