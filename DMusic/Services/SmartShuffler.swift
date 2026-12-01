@@ -18,6 +18,23 @@ nonisolated enum SmartShuffler {
         // Foco de energia: energia da faixa âncora e peso (0 = sem foco)
         var anchorEnergy: Double? = nil
         var energyWeight: Double = 0
+        // Para não tocar o mesmo artista ou o mesmo álbum em seguida
+        var artistKeys: Set<String> = []
+        var albumKey: String = ""
+    }
+
+    /// Chaves de artista (individuais, minúsculas) e de álbum de uma faixa, usadas no espaçamento da fila.
+    static func spacingKeys(for song: Song) -> (artists: Set<String>, album: String) {
+        let names = ArtistParser.artists(for: song).map { $0.name.lowercased() }
+        let album = song.albumId ?? song.album?.lowercased() ?? ""
+        return (Set(names), album)
+    }
+
+    /// Penalidade por tocar o mesmo álbum (−30) ou o mesmo artista (−22) em seguida.
+    static func spacingPenalty(from a: TrackMeta, to b: TrackMeta) -> Double {
+        if !a.albumKey.isEmpty, a.albumKey == b.albumKey { return -30 }
+        if !a.artistKeys.isEmpty, !a.artistKeys.isDisjoint(with: b.artistKeys) { return -22 }
+        return 0
     }
 
     /// Como a fila deve tratar gênero ao começar um Mix DJ a partir de uma faixa.
@@ -212,7 +229,9 @@ nonisolated enum SmartShuffler {
                 vibePts -= 30.0 * clash
             }
             let genreBonus = sameGenre ? 4.0 : 0.0
-            let total = min(100.0, max(0.0, bpmPts + camPts + engPts + vibePts + genreBonus + genreAdjustment(from: a, to: b) + energyFocusAdjustment(to: b)))
+            let base = bpmPts + camPts + engPts + vibePts + genreBonus + genreAdjustment(from: a, to: b) + energyFocusAdjustment(to: b)
+                + spacingPenalty(from: a, to: b)
+            let total = min(100.0, max(0.0, base + priorAdjustment(base: base, from: a, to: b)))
             return ScoreBreakdown(
                 bpmPoints: bpmPts,
                 camelotPoints: camPts,
@@ -227,7 +246,9 @@ nonisolated enum SmartShuffler {
             let camPts = camelotScore(keyA: a.camelot, keyB: b.camelot)
             let engPts = energyScore(energyA: a.energy, energyB: b.energy)
             let genreBonus = sameGenre ? 5.0 : 0.0
-            let total = min(75.0, max(0.0, (bpmPts + camPts + engPts + genreBonus) * 0.75 + (genreAdjustment(from: a, to: b) + energyFocusAdjustment(to: b)) * 0.75))
+            let base = (bpmPts + camPts + engPts + genreBonus) * 0.75 + (genreAdjustment(from: a, to: b) + energyFocusAdjustment(to: b)) * 0.75
+                + spacingPenalty(from: a, to: b)
+            let total = min(75.0, max(0.0, base + priorAdjustment(base: base, from: a, to: b)))
             return ScoreBreakdown(
                 bpmPoints: bpmPts,
                 camelotPoints: camPts,
@@ -237,6 +258,13 @@ nonisolated enum SmartShuffler {
                 total: total
             )
         }
+    }
+
+    /// k-NN dos vereditos do usuário (`TransitionPrior`). Só consulta pares que já têm chance de entrar na fila, para não
+    /// pesar nos milhares de pares claramente incompatíveis.
+    @inline(__always)
+    private static func priorAdjustment(base: Double, from a: TrackMeta, to b: TrackMeta) -> Double {
+        base >= 40 ? TransitionPrior.shared.adjustment(from: a, to: b) : 0
     }
 
     /// Calcula a compatibilidade de 0 a 100 entre duas faixas.
@@ -305,8 +333,9 @@ nonisolated enum SmartShuffler {
     }
 
     private static func toTrackMeta(_ meta: TrackMixMetadata, title: String = "", artist: String? = nil, genre: String? = nil,
-                                    families: Set<GenreFamily> = [], focus: GenreFocus = .none) -> TrackMeta? {
+                                    families: Set<GenreFamily> = [], focus: GenreFocus = .none, song: Song? = nil) -> TrackMeta? {
         guard let cam = CamelotKey(code: meta.camelot) else { return nil }
+        let spacing = song.map { spacingKeys(for: $0) }
         return TrackMeta(
             id: meta.songId,
             titleKey: normalizedTitleKey(title, artist: artist),
@@ -319,8 +348,39 @@ nonisolated enum SmartShuffler {
             anchorFamilies: focus.anchorFamilies,
             genreWeight: focus.weight,
             anchorEnergy: focus.anchorEnergy,
-            energyWeight: focus.energyWeight
+            energyWeight: focus.energyWeight,
+            artistKeys: spacing?.artists ?? [],
+            albumKey: spacing?.album ?? ""
         )
+    }
+
+    /// Passada final em toda a fila (inclusive faixas sem análise): se duas faixas seguidas são do mesmo álbum ou artista,
+    /// troca a segunda pela vizinha mais próxima (até 12 posições à frente) que não crie outro conflito. A primeira faixa
+    /// nunca sai do lugar. Se não houver troca possível (ex.: pool de um artista só), deixa como está.
+    static func spreadSameArtistAndAlbum(_ queue: [Song]) -> [Song] {
+        let n = queue.count
+        guard n > 2 else { return queue }
+        var items = queue
+        var keys = items.map { spacingKeys(for: $0) }
+
+        func conflict(_ x: Int, _ y: Int) -> Bool {
+            if !keys[x].album.isEmpty, keys[x].album == keys[y].album { return true }
+            return !keys[x].artists.isEmpty && !keys[x].artists.isDisjoint(with: keys[y].artists)
+        }
+
+        for i in 1..<n where conflict(i - 1, i) {
+            for j in (i + 1)..<min(n, i + 13) {
+                // Depois da troca: j fica ao lado de i-1 e (j+1 não existe ou não conflita com i); i vai para a posição j
+                let okAtI = !conflict(i - 1, j) && (i + 1 == j ? !conflict(j, i) : !conflict(j, i + 1))
+                let okAtJ = !conflict(j - 1 == i ? j : j - 1, i) && (j + 1 >= n || !conflict(i, j + 1))
+                if okAtI && okAtJ {
+                    items.swapAt(i, j)
+                    keys.swapAt(i, j)
+                    break
+                }
+            }
+        }
+        return items
     }
 
     /// Remove duplicatas de mesmo título na fila do Smart Shuffle (ex.: mesma música em MP3 e FLAC ou versões repetidas),
@@ -408,7 +468,7 @@ nonisolated enum SmartShuffler {
         for s in uniqueSongs {
             if let raw = metadata[s.id], let tm = toTrackMeta(raw, title: s.title, artist: s.artist, genre: s.genre,
                                                          families: genreFocus.weight > 0 ? Set(GenreTaxonomy.tags(for: s).map(\.family)) : [],
-                                                         focus: genreFocus) {
+                                                         focus: genreFocus, song: s) {
                 if raw.analyzer == "allin1" {
                     serverEntries.append((s, tm))
                 } else {
@@ -454,7 +514,7 @@ nonisolated enum SmartShuffler {
             : unanalyzedSongs
         finalQueue.append(contentsOf: remUnanalyzed.shuffled())
 
-        return finalQueue
+        return spreadSameArtistAndAlbum(finalQueue)
     }
 
     /// Monta o relatório detalhado (`SmartShuffleRunLog`) cobrindo TODA a fila (sem corte de 100 faixas).
@@ -613,10 +673,12 @@ nonisolated enum SmartShuffler {
         let attempts = max(1, maxAttempts)
         var bestSeq: [Int] = []
         var bestRawScore = -Double.infinity
+        // Todas as tentativas e o reparo leem pontuações já calculadas (uma vez por par) em vez de recalcular
+        let table = EdgeTable(metas: metas)
 
         for _ in 0..<attempts {
             let attempt = generateSingleIndexSequence(
-                metas: metas,
+                table: table,
                 scarcity: scarcity,
                 fixedFirst: fixedIdx,
                 topK: topK
@@ -629,19 +691,20 @@ nonisolated enum SmartShuffler {
         }
 
         if bestSeq.count >= 3 {
-            bestSeq = repairWeakSeams(sequence: bestSeq, metas: metas)
+            bestSeq = repairWeakSeams(sequence: bestSeq, table: table)
+            bestSeq = refineWindows(sequence: bestSeq, table: table)
         }
         return bestSeq.map { entries[$0].song }
     }
 
     /// Monta sequência em O(N²) sem alocações nem sorts por passo, tecendo faixas de BPM raro antes do fim da fila.
     private static func generateSingleIndexSequence(
-        metas: [TrackMeta],
+        table: EdgeTable,
         scarcity: [Double],
         fixedFirst: Int?,
         topK: Int
     ) -> (sequence: [Int], rawScore: Double) {
-        let n = metas.count
+        let n = table.n
         guard n > 0 else { return ([], 0) }
         var pool = Array(0..<n)
         var result: [Int] = []
@@ -667,18 +730,14 @@ nonisolated enum SmartShuffler {
         var topPos = [Int](repeating: 0, count: kLimit)
 
         while !pool.isEmpty {
-            let curMeta = metas[current]
             let poolCount = pool.count
             let activeK = min(kLimit, poolCount)
             for s in 0..<activeK { topEff[s] = -Double.infinity }
 
             for pos in 0..<poolCount {
                 let candIdx = pool[pos]
-                let candMeta = metas[candIdx]
-                let bd = scoreBreakdown(from: curMeta, to: candMeta)
-                let raw = bd.total
-                let vibeOK = (bd.vibeSimilarity ?? 0.6) >= 0.45
-                let eff = raw + ((bd.bpmPoints >= 18.0 && vibeOK) ? scarcity[candIdx] : 0.0)
+                let (raw, bridgeable) = table.pair(current, candIdx)
+                let eff = raw + (bridgeable ? scarcity[candIdx] : 0.0)
 
                 if eff > topEff[activeK - 1] {
                     var ins = activeK - 1
@@ -711,14 +770,127 @@ nonisolated enum SmartShuffler {
         return (result, totalRawScore)
     }
 
+    /// Pontuação de cada par A→B calculada uma única vez (n² entradas) e consultada por todas as tentativas e pelo reparo.
+    /// Acima de `maxCached` faixas a tabela seria grande demais e a pontuação volta a ser calculada na hora.
+    private struct EdgeTable {
+        static let maxCached = 1200
+        let n: Int
+        private let metas: [TrackMeta]
+        private let scores: [Float]
+        private let bridgeable: [Bool] // BPM encaixa e a vibe combina: vale o bônus de escassez
+
+        init(metas: [TrackMeta]) {
+            self.n = metas.count
+            self.metas = metas
+            guard metas.count <= Self.maxCached else {
+                scores = []
+                bridgeable = []
+                return
+            }
+            var sc = [Float](repeating: 0, count: n * n)
+            var br = [Bool](repeating: false, count: n * n)
+            for i in 0..<n {
+                for j in 0..<n where i != j {
+                    let bd = SmartShuffler.scoreBreakdown(from: metas[i], to: metas[j])
+                    sc[i * n + j] = Float(bd.total)
+                    br[i * n + j] = bd.bpmPoints >= 18.0 && (bd.vibeSimilarity ?? 0.6) >= 0.45
+                }
+            }
+            scores = sc
+            bridgeable = br
+        }
+
+        @inline(__always)
+        func edge(_ i: Int, _ j: Int) -> Double {
+            if !scores.isEmpty { return Double(scores[i * n + j]) }
+            return SmartShuffler.scoreBreakdown(from: metas[i], to: metas[j]).total
+        }
+
+        @inline(__always)
+        func pair(_ i: Int, _ j: Int) -> (score: Double, bridgeable: Bool) {
+            if !scores.isEmpty { return (Double(scores[i * n + j]), bridgeable[i * n + j]) }
+            let bd = SmartShuffler.scoreBreakdown(from: metas[i], to: metas[j])
+            return (bd.total, bd.bpmPoints >= 18.0 && (bd.vibeSimilarity ?? 0.6) >= 0.45)
+        }
+    }
+
+    /// Programação dinâmica por janelas (Held-Karp): em janelas deslizantes de 9 faixas livres, acha a ordem ótima entre a
+    /// faixa fixa que abre a janela e a que vem depois dela. O reparo acima move uma faixa por vez; aqui toda a janela
+    /// é reordenada de uma vez. A posição das janelas é sorteada para não repetir sempre a mesma fila.
+    private static func refineWindows(sequence: [Int], table: EdgeTable, window: Int = 9, passes: Int = 2) -> [Int] {
+        var seq = sequence
+        let n = seq.count
+        guard n >= 4 else { return seq }
+        let maxFree = min(window, n - 1)
+        var dp = [Double](repeating: -.infinity, count: (1 << maxFree) * maxFree)
+        var parent = [Int8](repeating: -1, count: (1 << maxFree) * maxFree)
+        let step = max(1, maxFree / 2)
+
+        for _ in 0..<passes {
+            var s = Int.random(in: 0..<step)
+            while s + 2 < n {
+                let m = min(maxFree, n - 1 - s)
+                defer { s += step }
+                guard m >= 2 else { continue }
+
+                let first = seq[s]
+                let nodes = Array(seq[(s + 1)...(s + m)])
+                let exit: Int? = (s + m + 1 < n) ? seq[s + m + 1] : nil
+                let size = 1 << m
+
+                for i in 0..<(size * m) { dp[i] = -.infinity }
+                for j in 0..<m { dp[(1 << j) * m + j] = table.edge(first, nodes[j]) }
+                for mask in 1..<size {
+                    for j in 0..<m where mask & (1 << j) != 0 {
+                        let cur = dp[mask * m + j]
+                        if cur == -.infinity { continue }
+                        for k in 0..<m where mask & (1 << k) == 0 {
+                            let next = mask | (1 << k)
+                            let v = cur + table.edge(nodes[j], nodes[k])
+                            if v > dp[next * m + k] {
+                                dp[next * m + k] = v
+                                parent[next * m + k] = Int8(j)
+                            }
+                        }
+                    }
+                }
+
+                let full = size - 1
+                var bestEnd = 0
+                var bestVal = -Double.infinity
+                for j in 0..<m {
+                    let v = dp[full * m + j] + (exit.map { table.edge(nodes[j], $0) } ?? 0)
+                    if v > bestVal { bestVal = v; bestEnd = j }
+                }
+
+                var currentVal = table.edge(first, nodes[0])
+                for j in 1..<m { currentVal += table.edge(nodes[j - 1], nodes[j]) }
+                if let exit { currentVal += table.edge(nodes[m - 1], exit) }
+                guard bestVal > currentVal + 0.5 else { continue }
+
+                var order: [Int] = []
+                var mask = full
+                var j = bestEnd
+                while mask != 0 {
+                    order.append(nodes[j])
+                    let p = Int(parent[mask * m + j])
+                    mask ^= 1 << j
+                    j = p
+                }
+                for (offset, node) in order.reversed().enumerated() { seq[s + 1 + offset] = node }
+            }
+        }
+        return seq
+    }
+
     /// Passos rápidos de busca local (Or-Opt-1 Relocação + 2-Opt Reversal) eliminando quebras na cauda da fila.
-    private static func repairWeakSeams(sequence: [Int], metas: [TrackMeta]) -> [Int] {
+    private static func repairWeakSeams(sequence: [Int], table: EdgeTable) -> [Int] {
         var seq = sequence
         let n = seq.count
         guard n >= 3 else { return seq }
 
         func edge(_ a: Int, _ b: Int) -> Double {
-            compatibilityScore(from: metas[a], to: metas[b])
+            table.edge(a, b)
         }
 
         // 1. Relocação Or-Opt-1 nas piores junções (nunca move o índice 0)

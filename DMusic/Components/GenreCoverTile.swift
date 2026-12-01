@@ -148,6 +148,45 @@ struct GenreAllCoverTile: View {
     }
 }
 
+/// Capa do "IA Mix beta" (Apple Intelligence): leva à tela de testes.
+struct GenreAIPlaceholderTile: View {
+    var width: CGFloat = 132
+    @Environment(\.appTheme) private var theme
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(theme.isOLED ? Color.black : Color(white: 0.10))
+                VStack(spacing: 0) {
+                    DMusicMark(color: .appBlue)
+                        .frame(width: width * 0.60, height: width * 0.60)
+                        .padding(.top, width * 0.09)
+                    Spacer(minLength: 0)
+                }
+                Image(systemName: "sparkles")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 40, height: 26)
+                    .background(Color.appBlue.opacity(0.85), in: Capsule())
+                    .padding(.bottom, 8)
+            }
+            .frame(width: width, height: width)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.appBlue.opacity(0.35), lineWidth: 1)
+            )
+            VStack(alignment: .leading, spacing: 1) {
+                Text("IA Mix beta").font(.footnote.weight(.semibold)).foregroundStyle(.primary).lineLimit(1)
+                Text("Apple Intelligence").font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            }
+            .frame(width: width, alignment: .leading)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("IA Mix beta, Apple Intelligence")
+    }
+}
+
 #Preview("Capas de gênero") {
     ScrollView(.horizontal) {
         HStack(alignment: .top, spacing: 12) {

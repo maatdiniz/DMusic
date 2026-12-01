@@ -34,6 +34,10 @@ final class SpectrogramLaneModel {
     private var smoothLatency: Double?
     /// Última medição do atraso de saída (escrita fora da thread principal pela tela; lida pelo `update`).
     var measuredLatency: Double = 0
+    /// Atraso que está de fato sendo aplicado (suavizado).
+    var appliedLatency: Double { smoothLatency ?? measuredLatency }
+    /// Troca de rota de saída: o atraso novo vale já no próximo quadro.
+    func resetLatencySmoothing() { smoothLatency = nil }
 
     /// `latency`: atraso entre o áudio sair do app e chegar ao ouvido (Bluetooth chega a 150–250 ms). A onda rola esse
     /// tempo atrás da posição do motor, para as batidas cruzarem a agulha junto com o som que se ouve.
@@ -43,7 +47,9 @@ final class SpectrogramLaneModel {
         lastDate = now
         if let current = smoothLatency {
             var step = (latency - current) * (1 - exp(-dt / 4.0))
-            let maxStep = 0.02 * dt
+            // No máximo 20 ms por segundo mais um décimo do erro: ajustes pequenos são lentos (sem saltos visíveis) e os
+            // grandes (AirPlay, ~2 s) convergem em alguns segundos
+            let maxStep = (0.02 + 0.1 * abs(latency - current)) * dt
             step = min(max(step, -maxStep), maxStep)
             smoothLatency = current + step
         } else {
@@ -140,6 +146,34 @@ extension GraphicsContext {
                 body(&layer)
             }
         }
+    }
+}
+
+/// Atraso entre o áudio sair do app e chegar ao ouvido, para atrasar a onda do espectrograma. No Bluetooth o iOS informa um
+/// valor razoável; no AirPlay o áudio passa por um buffer de ~2 s que o sistema não informa direito, então vale o maior
+/// entre o informado e o ajuste "Atraso do AirPlay" dos Ajustes (padrão 2000 ms).
+nonisolated enum OutputLatency {
+    static let airPlayKey = "airplay_delay_ms"
+    static let airPlayDefaultMs = 2000
+
+    struct Reading: Sendable {
+        let seconds: Double
+        /// Identifica a rota de saída: quando muda (fones, AirPlay…), o atraso novo vale na hora, sem suavização.
+        let route: String
+        let isAirPlay: Bool
+    }
+
+    /// Chamar fora da thread principal: ler a sessão de áudio é uma chamada ao sistema que pode demorar.
+    static func read() -> Reading {
+        let session = AVAudioSession.sharedInstance()
+        let system = session.outputLatency + session.ioBufferDuration
+        let out = session.currentRoute.outputs.first
+        let route = "\(out?.portType.rawValue ?? "")|\(out?.uid ?? "")"
+        if out?.portType == .airPlay {
+            let configured = Double(UserDefaults.standard.object(forKey: airPlayKey) as? Int ?? airPlayDefaultMs) / 1000.0
+            return Reading(seconds: min(max(max(system, configured), 0), 4.0), route: route, isAirPlay: true)
+        }
+        return Reading(seconds: min(max(system, 0), 1.0), route: route, isAirPlay: false)
     }
 }
 
@@ -339,11 +373,6 @@ struct ScrollingSpectrogramView: View {
     private static let playheadColor = Color(red: 1.0, green: 0.46, blue: 0.20)
     private static let playheadFraction: CGFloat = 0.35
 
-    nonisolated private static func readOutputLatency() -> Double {
-        let session = AVAudioSession.sharedInstance()
-        return min(max(session.outputLatency + session.ioBufferDuration, 0), 0.6)
-    }
-
     /// Há dois decks em cena (mixagem armada, rampa ou em andamento)?
     private static func isDual(_ snap: AutomixAudioEngine.LiveDeckSnapshot) -> Bool {
         snap.songIdB != nil && (snap.plan != nil || snap.hasStartedIncoming || snap.phase == .ramping || snap.phase == .mixing)
@@ -419,9 +448,14 @@ struct ScrollingSpectrogramView: View {
             // Mede o atraso de saída a cada 2 s FORA da thread principal: ler a sessão de áudio é uma chamada ao sistema
             // que chegava a travar a tela por 70–80 ms a cada leitura (quadros perdidos de segundo em segundo).
             // O modelo aplica o valor suavizado (ver `smoothLatency`).
+            var lastRoute = ""
             while !Task.isCancelled {
-                let value = await Task.detached(priority: .utility) { Self.readOutputLatency() }.value
-                model.measuredLatency = value
+                let reading = await Task.detached(priority: .utility) { OutputLatency.read() }.value
+                model.measuredLatency = reading.seconds
+                if reading.route != lastRoute {
+                    lastRoute = reading.route
+                    model.resetLatencySmoothing()
+                }
                 try? await Task.sleep(for: .seconds(2))
             }
         }
@@ -446,7 +480,7 @@ struct ScrollingSpectrogramView: View {
         // Posição na faixa em compasso.batida (1.1, 1.2, 1.3, 1.4, 2.1 …)
         let barPosition: (bar: Int, beat: Int)? = snap.songIdA.flatMap { spectralCache[$0] }.flatMap { data in
             BarCounting.position(beats: data.beats, downbeats: data.downbeats,
-                                 at: max(0, snap.timeA - model.measuredLatency * Double(snap.rateA)))
+                                 at: max(0, snap.timeA - model.appliedLatency * Double(snap.rateA)))
         }
 
         let baseBPMB = snap.nominalBPMB > 0

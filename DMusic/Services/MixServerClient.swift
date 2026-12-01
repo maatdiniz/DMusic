@@ -75,6 +75,16 @@ nonisolated struct MixServerClient: Sendable {
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
     }
 
+    /// Pares rotulados (perfeitas e para revisar) usados pelo k-NN da fila (`TransitionPrior`).
+    func fetchFeedbackExamples() async throws -> [FeedbackExample] {
+        guard let url = URL(string: "\(baseURL)/api/transition-feedback/examples") else { throw URLError(.badURL) }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 8
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try JSONDecoder().decode(FeedbackExamplesResponse.self, from: data).examples
+    }
+
     func triggerScan() async throws {
         guard let url = URL(string: "\(baseURL)/api/scan") else { throw URLError(.badURL) }
         var req = URLRequest(url: url)
@@ -83,6 +93,30 @@ nonisolated struct MixServerClient: Sendable {
         let (_, resp) = try await URLSession.shared.data(for: req)
         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
     }
+}
+
+nonisolated struct FeedbackExample: Decodable, Sendable {
+    struct Features: Decodable, Sendable {
+        let diffPct: Double
+        let cScore: Double
+        let energyA: Double
+        let energyB: Double
+        let bpmA: Double
+        let vibeCos: Double?
+        enum CodingKeys: String, CodingKey {
+            case diffPct = "diff_pct", cScore = "c_score", energyA = "energy_a", energyB = "energy_b"
+            case bpmA = "bpm_a", vibeCos = "vibe_cos"
+        }
+    }
+    let aId: String
+    let bId: String
+    let verdict: String
+    let features: Features?
+    enum CodingKeys: String, CodingKey { case aId = "a_id", bId = "b_id", verdict, features }
+}
+
+nonisolated struct FeedbackExamplesResponse: Decodable, Sendable {
+    let examples: [FeedbackExample]
 }
 
 nonisolated struct ServerTrackGrid: Codable, Sendable {

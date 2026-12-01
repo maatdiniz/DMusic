@@ -249,7 +249,7 @@ struct SongRow: View {
             if raw == "Favoritas" { return "Mix DJ das favoritas" }
             if raw == "Baixadas" { return "Mix DJ das baixadas" }
             return "Mix DJ desta lista"
-        case .djMix, nil:
+        case .djMix, .aiMix, nil:
             return "Mix DJ desta lista"
         }
     }

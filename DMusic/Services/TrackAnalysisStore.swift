@@ -96,6 +96,7 @@ final class TrackAnalysisStore {
             }
             if updated { save() }
             lastServerSyncAt = Date()
+            await TransitionPrior.shared.refresh(from: mixClient)
         } catch {
             if let h = try? await mixClient.health() {
                 serverHealth = h

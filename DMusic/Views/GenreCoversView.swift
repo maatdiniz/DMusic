@@ -23,6 +23,12 @@ struct GenreCoversView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                NavigationLink {
+                    AIMixView(library: library)
+                } label: {
+                    GenreAIPlaceholderTile(width: 108)
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)

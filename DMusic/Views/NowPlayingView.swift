@@ -306,6 +306,11 @@ struct NowPlayingView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            // Mix de IA: joinhas para avaliar a faixa dentro deste mix
+            if case .aiMix(let mixId, _)? = player.effectivePlaybackSource, let song = player.currentSong {
+                AIMixRatingButtons(mixId: mixId, songId: song.id, size: 36)
+            }
+
             if let song = player.currentSong {
                 let fav = favorites.isFavorite(song.id)
                 Button { favorites.toggle(song) } label: {

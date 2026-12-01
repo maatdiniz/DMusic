@@ -130,6 +130,12 @@ def transition_feedback(payload: dict) -> dict:
         raise HTTPException(status_code=404, detail=str(e))
 
 
+@app.get("/api/transition-feedback/examples")
+def transition_feedback_examples() -> dict:
+    """Pares rotulados (perfeitas e para revisar) com suas características, para o app ponderar a fila (k-NN)."""
+    return {"examples": mix_engine.feedback_examples()}
+
+
 @app.post("/api/scan")
 def trigger_scan() -> dict:
     # Scan manual relê todos os JSONs (o worker periódico só lê os alterados)

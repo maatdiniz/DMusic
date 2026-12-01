@@ -171,8 +171,10 @@ final class NerdStatsModel {
         }
         sessionSampleRate = session.sampleRate
         ioBufferMs = session.ioBufferDuration * 1000
-        outputLatencyMs = session.outputLatency * 1000
         category = session.categoryOptions.contains(.mixWithOthers) ? "playback + mixWithOthers" : "playback"
+
+        let latency = await Task.detached(priority: .utility) { OutputLatency.read() }.value
+        outputLatencyMs = latency.seconds * 1000
 
         if let id = snap.songIdA {
             let cached = await TrackGridCache.shared.hasGrid(for: id)

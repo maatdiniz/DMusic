@@ -14,6 +14,9 @@ struct QueueView: View {
             headerBar
 
             List {
+                if case .aiMix(let mixId, _)? = player.effectivePlaybackSource {
+                    aiHistorySection(mixId: mixId)
+                }
                 if let current = player.currentSong {
                     let lockedNext = player.lockedNextSong
                     let lockedIdx = player.lockedNextIndex
@@ -93,6 +96,53 @@ struct QueueView: View {
         .sheet(isPresented: $showAutomixStudio) {
             AutomixStudioSheet()
         }
+    }
+
+    /// Histórico do mix de IA em andamento: o que já tocou nele (da mais recente para a mais antiga), com gostei e não gostei.
+    /// Tocar numa faixa recomeça o mix a partir dela.
+    @ViewBuilder
+    private func aiHistorySection(mixId: String) -> some View {
+        let store = AIMixStore.shared
+        let played = store.playedSongs(mixId: mixId).filter { $0.id != player.currentSong?.id }
+        if !played.isEmpty, let entry = store.entry(mixId) {
+            Section {
+                ForEach(played.prefix(30)) { song in
+                    HStack(spacing: 4) {
+                        Button {
+                            player.playAIMix(entry, startingAt: song.id, automix: player.automixEnabled)
+                        } label: {
+                            playedRow(song)
+                        }
+                        .buttonStyle(.plain)
+                        AIMixRatingButtons(mixId: mixId, songId: song.id, size: 34)
+                    }
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 8))
+                    .listRowBackground(Color.clear)
+                    .listRowSeparatorTint(theme.divider)
+                }
+            } header: {
+                sectionHeader("JÁ TOCARAM NESTE MIX (\(played.count))").textCase(nil)
+            }
+        }
+    }
+
+    private func playedRow(_ song: Song) -> some View {
+        HStack(spacing: 12) {
+            CoverArtView(coverArt: song.coverArt, size: 100, cornerRadius: 8)
+                .frame(width: 40, height: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(song.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .lineLimit(1)
+                Text(ArtistParser.displayString(for: song))
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.5))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
     }
 
     /// Opções do Modo DJ no painel padrão do app (apresentado localmente: a fila já é um painel).

@@ -115,6 +115,12 @@ final class AudioPlayerManager {
                                eq: entry.eqStyleEnum, filter: entry.filterStyleEnum, reverb: entry.reverbTail)
     }
 
+    /// Marca uma transição como ruim: não muda a receita local, só entra como exemplo negativo no k-NN da fila.
+    func markTransitionNeedsWork(_ entry: TransitionAuditEntry) {
+        sendTransitionFeedback(entry: entry, verdict: .needsWork, bars: entry.bars, volume: entry.volumeCurveEnum,
+                               eq: entry.eqStyleEnum, filter: entry.filterStyleEnum, reverb: entry.reverbTail)
+    }
+
     /// Envia ao servidor o veredito e a receita (aprendizado por exemplos). Falha de rede não atrapalha o uso.
     func sendTransitionFeedback(entry: TransitionAuditEntry, verdict: TransitionVerdict, bars: Int,
                                 volume: AutomixVolumeCurve, eq: AutomixEQStyle, filter: AutomixFilterStyle, reverb: Bool) {
@@ -134,7 +140,11 @@ final class AudioPlayerManager {
             ] as [String: Any]
         ]
         guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
-        Task.detached(priority: .utility) { try? await client.sendTransitionFeedback(body: body) }
+        Task.detached(priority: .utility) {
+            try? await client.sendTransitionFeedback(body: body)
+            // O veredito novo já entra no k-NN da fila
+            await TransitionPrior.shared.refresh(from: client)
+        }
     }
 
     /// Seletor de gêneros (música ou álbum), aberto depois que o menu fecha.
@@ -404,6 +414,7 @@ final class AudioPlayerManager {
     /// (taxa de reprodução + tempo decorrido), então só precisa ser ressincronizado de vez em quando; o estado da fila
     /// é gravado a cada 15 s.
     private func periodicHousekeeping() {
+        recordAIMixProgress()
         let now = CFAbsoluteTimeGetCurrent()
         if now - lastNowPlayingSync >= 15 {
             lastNowPlayingSync = now
@@ -881,7 +892,8 @@ final class AudioPlayerManager {
         if shuffle {
             var rest = songs
             rest.remove(at: index)
-            queue = [chosen] + rest.shuffled()
+            // Aleatório sem Automix: espaça artista e álbum repetidos (a faixa escolhida segue em primeiro)
+            queue = SmartShuffler.spreadSameArtistAndAlbum([chosen] + rest.shuffled())
             load(index: 0)
         } else {
             queue = songs
@@ -924,11 +936,38 @@ final class AudioPlayerManager {
         playbackSource = source
         originalQueue = songs
         priorityCount = 0
-        queue = shuffled ? songs.shuffled() : songs
+        queue = shuffled ? SmartShuffler.spreadSameArtistAndAlbum(songs.shuffled()) : songs
         load(index: 0)
         if automixEnabled {
             syncMetadataAndRefreshShuffleIfNeeded(source: source, originalCount: songs.count)
         }
+    }
+
+    // MARK: Mix por IA
+
+    /// Última faixa já registrada no histórico do mix de IA (`mixId|songId`), para gravar cada faixa uma única vez.
+    @ObservationIgnored private var lastAIHistoryKey: String?
+
+    /// Toca a playlist salva de um mix de IA. Sem Automix, na ordem salva a partir de `songId` (faixas marcadas como não gostei são
+    /// puladas); com Automix, o Smart Shuffle reordena a partir da faixa escolhida.
+    func playAIMix(_ entry: AIMixEntry, startingAt songId: String? = nil, automix: Bool) {
+        let disliked = Set(entry.ratings.filter { $0.value < 0 }.keys)
+        let songs = entry.songs.filter { !disliked.contains($0.id) || $0.id == songId }
+        guard !songs.isEmpty else { return }
+        let index = songId.flatMap { id in songs.firstIndex { $0.id == id } } ?? 0
+        shuffle = automix
+        if automixEnabled != automix { automixEnabled = automix }
+        lastAIHistoryKey = nil
+        play(songs: songs, startAt: index, source: .aiMix(id: entry.id, title: entry.title))
+    }
+
+    /// Grava no histórico do mix de IA cada faixa que passa a tocar (chamado a cada tick; só compara ids).
+    private func recordAIMixProgress() {
+        guard case .aiMix(let mixId, _)? = effectivePlaybackSource, let song = currentSong else { return }
+        let key = "\(mixId)|\(song.id)"
+        guard key != lastAIHistoryKey else { return }
+        lastAIHistoryKey = key
+        AIMixStore.shared.recordPlayed(mixId: mixId, songId: song.id)
     }
 
     /// Foco de gênero do Mix DJ em andamento (famílias da faixa inicial). Reaplicado em toda reorganização da fila.
@@ -2275,7 +2314,7 @@ final class AudioPlayerManager {
                 searchPath = NavigationPath()
                 if !query.isEmpty { requestedSearchQuery = query }
             }
-        case .djMix:
+        case .djMix, .aiMix:
             break
         }
     }

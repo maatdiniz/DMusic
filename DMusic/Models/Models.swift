@@ -137,6 +137,8 @@ nonisolated enum PlaybackSource: Codable, Hashable, Sendable {
     case library(sectionRaw: String, title: String)
     case search(query: String)
     case djMix(seedTitle: String)
+    /// Playlist montada pelo "Mix por IA" (`AIMixStore`): `id` da entrada e o título do mix.
+    case aiMix(id: String, title: String)
 
     var headerLabel: String {
         switch self {
@@ -146,6 +148,7 @@ nonisolated enum PlaybackSource: Codable, Hashable, Sendable {
         case .library: return "TOCANDO DA BIBLIOTECA"
         case .search: return "TOCANDO DA BUSCA"
         case .djMix: return "TOCANDO DO MIX DE"
+        case .aiMix: return "TOCANDO DO MIX DE IA DE"
         }
     }
 
@@ -157,11 +160,14 @@ nonisolated enum PlaybackSource: Codable, Hashable, Sendable {
         case .library(_, let title): return title
         case .search(let q): return q.isEmpty ? "Busca" : "“\(q)”"
         case .djMix(let seedTitle): return seedTitle
+        case .aiMix(_, let title): return title
         }
     }
 
     var isNavigable: Bool {
-        if case .djMix = self { return false }
-        return true
+        switch self {
+        case .djMix, .aiMix: return false
+        default: return true
+        }
     }
 }

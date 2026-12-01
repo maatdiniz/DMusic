@@ -1035,6 +1035,29 @@ def _approved_examples() -> List[dict]:
     return out
 
 
+def feedback_examples(limit: int = 150) -> List[dict]:
+    """Exemplos rotulados para o k-NN do app: transições perfeitas (+) e marcadas para revisão (−), as mais recentes."""
+    try:
+        with _db_lock:
+            conn = _connect_mix()
+            try:
+                rows = conn.execute(
+                    "SELECT a_id, b_id, verdict, features_json FROM transition_feedback "
+                    "WHERE verdict IN ('approved', 'needs_work') ORDER BY ts DESC LIMIT ?", (int(limit),)
+                ).fetchall()
+            finally:
+                conn.close()
+    except sqlite3.Error:
+        return []
+    out = []
+    for r in rows:
+        try:
+            out.append({"a_id": r["a_id"], "b_id": r["b_id"], "verdict": r["verdict"], "features": json.loads(r["features_json"])})
+        except Exception:
+            continue
+    return out
+
+
 def _learned_recipe(track_a: dict, track_b: dict) -> Optional[dict]:
     """Receita do exemplo aprovado mais parecido (ou do mesmo par), se for parecido o bastante."""
     examples = _approved_examples()

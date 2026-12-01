@@ -100,6 +100,12 @@ struct TransitionAuditView: View {
                             } label: {
                                 Label("Marcar como Perfeita", systemImage: "star.fill")
                             }
+                            Button {
+                                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                                player.markTransitionNeedsWork(entry)
+                            } label: {
+                                Label("Marcar para Revisar", systemImage: "exclamationmark.triangle.fill")
+                            }
                         }
                     }
                 }
@@ -889,8 +895,21 @@ struct TransitionAuditDetailView: View {
             updatedAt: Date(),
             beatMatch: beatMatch ? nil : false
         )
+        let previousVerdict = auditStore.override(from: fromSongId, to: toSongId)?.verdict
         auditStore.saveOverride(model, entryId: entry?.id)
         player.reprepareCurrentPairIfMatching(from: fromSongId, to: toSongId)
+        // "Revisar" é o exemplo negativo do k-NN da fila; ao sair dele o servidor também precisa saber
+        if let entry, verdict == .needsWork || (previousVerdict == .needsWork && verdict != .approved) {
+            player.sendTransitionFeedback(
+                entry: entry,
+                verdict: verdict,
+                bars: durationChoice != .auto ? durationChoice.rawValue : entry.bars,
+                volume: volumeCurve,
+                eq: eqStyle,
+                filter: filterStyle,
+                reverb: reverbChoice == .on
+            )
+        }
 
         withAnimation(.easeOut(duration: 0.22)) {
             showSavedBanner = true

@@ -357,6 +357,8 @@ struct SettingsView: View {
     @Environment(TransitionAuditStore.self) private var transitionAudit
     @Environment(\.dismiss) private var dismiss
     @State private var coverUsage: Int64 = 0
+    /// Atraso do AirPlay (ms) que o espectrograma compensa; o iOS não informa esse valor direito.
+    @AppStorage(OutputLatency.airPlayKey) private var airPlayDelayMs = OutputLatency.airPlayDefaultMs
     @State private var showMixWarning = false
 
     var body: some View {
@@ -405,6 +407,25 @@ struct SettingsView: View {
                                     if on { showMixWarning = true } else { player.mixWithOtherApps = false }
                                 }
                             ))
+                            DarkCardDivider()
+                            VStack(alignment: .leading, spacing: 6) {
+                                Stepper(value: $airPlayDelayMs, in: 0...4000, step: 50) {
+                                    HStack {
+                                        Text("Atraso do AirPlay")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.white)
+                                        Spacer()
+                                        Text("\(airPlayDelayMs) ms")
+                                            .font(.subheadline.monospacedDigit())
+                                            .foregroundStyle(theme.secondaryText)
+                                    }
+                                }
+                                Text("O espectrograma atrasa a onda e a agulha por este tempo quando o som sai por AirPlay. Ajuste até o piscar bater com o que você ouve (cada receptor tem um atraso).")
+                                    .font(.caption)
+                                    .foregroundStyle(theme.secondaryText)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
                         }
 
                         DarkCardSection(
