@@ -289,7 +289,7 @@ struct NowPlayingView: View {
                         if let meta = analysisStore.metadata(for: song.id) {
                             // Fora do ajuste de BPM mostra o BPM fixo original da faixa. No ajuste (rampa antes da
                             // mixagem), mostra o BPM ao vivo → BPM da próxima faixa (ver `TrackMixBadgeView`).
-                            TrackMixBadgeView(mix: meta, shift: bpmShift)
+                            TrackMixBadgeView(mix: meta, songId: song.id, shift: bpmShift)
                                 .layoutPriority(1)
                         }
                     }
@@ -451,13 +451,18 @@ struct NowPlayingView: View {
 
     /// Ajuste de BPM da faixa atual rumo ao BPM da próxima (só na rampa antes da mixagem e quando o BPM muda de fato).
     /// O destino é o BPM exato em que a rampa termina (BPM de A × pitch final), o mesmo valor ao vivo ao fim do ajuste.
+    /// O destino é o BPM da próxima faixa, com o mesmo texto que ela mostra ao virar a faixa atual (assim, quando ela
+    /// entra, o BPM da direita não muda de valor, só de cor).
     private var bpmShift: BPMShift? {
         guard player.coverStageMode == .ramping,
-              let live = player.liveAnimatedBPM, live > 0 else { return nil }
-        let planTarget = player.activeTransitionPlan.map { $0.trackA.bpm * Double($0.sync.targetRateA) } ?? 0
-        let target = planTarget > 0 ? planTarget : (player.stageBPMB ?? 0)
+              let live = player.liveAnimatedBPM, live > 0,
+              let plan = player.activeTransitionPlan else { return nil }
+        let nextId = plan.trackB.id
+        let nextMeta = analysisStore.metadata(for: nextId)
+        let target = nextMeta?.effectiveBPM ?? plan.trackA.bpm * Double(plan.sync.targetRateA)
         guard target > 0 else { return nil }
-        return BPMShift(live: live, target: target, trend: player.liveBPMTrend)
+        let text = nextMeta.map { "\($0.formattedBPM) BPM" } ?? String(format: "%.1f BPM", target)
+        return BPMShift(live: live, target: target, targetText: text, nextSongId: nextId, trend: player.liveBPMTrend)
     }
 
     private var sleepLabel: String {
@@ -470,56 +475,87 @@ struct NowPlayingView: View {
 /// Ajuste de BPM em andamento na faixa atual: BPM ao vivo, BPM da próxima faixa e tendência (+1 sobe, -1 desce, 0 cravado).
 struct BPMShift: Equatable {
     let live: Double
+    /// BPM da próxima faixa, para onde a atual vai (o mesmo texto que ela mostra quando vira a faixa atual).
     let target: Double
+    let targetText: String
+    let nextSongId: String
     let trend: Int
 }
 
 /// Badge do cabeçalho da faixa que exibe o BPM original fixo e a tonalidade padronizada na paleta suavizada de Camelot.
 /// No ajuste de BPM, o BPM da faixa desliza para a esquerda e entram uma seta e o BPM da próxima faixa, em lugares
 /// fixos. Enquanto o BPM muda, o da esquerda mostra o valor ao vivo, colorido e com a setinha piscando. Ao chegar no
-/// BPM do ajuste, o da esquerda volta ao BPM original da faixa, em branco, e o da direita (o BPM em que a faixa está
-/// tocando agora) fica com a cor da direção do ajuste, sem piscar.
+/// BPM do ajuste, o da esquerda volta ao BPM original da faixa, em branco, e o da direita fica com a cor da direção do
+/// ajuste, sem piscar. Quando a próxima faixa entra, o BPM da anterior e a seta saem e o da direita (o mesmo elemento,
+/// com o mesmo texto) só perde a cor.
 private struct TrackMixBadgeView: View {
     let mix: TrackMixMetadata
+    let songId: String
     var shift: BPMShift? = nil
 
     private static let upColor = Color(red: 0.72, green: 0.36, blue: 1.0)     // Roxo = aumentando BPM
     private static let downColor = Color(red: 1.0, green: 0.34, blue: 0.38)   // Coral = reduzindo BPM
 
+    private enum Kind: Equatable {
+        case bpm(text: String, trend: Int, accent: Color?)
+        case arrow(Color)
+    }
+
+    /// Cada BPM tem a identidade da sua faixa: o da próxima faixa é o mesmo elemento antes e depois de ela entrar.
+    private struct Item: Identifiable, Equatable {
+        let id: String
+        let kind: Kind
+    }
+
+    private var items: [Item] {
+        guard let shift else {
+            return [Item(id: "bpm-\(songId)", kind: .bpm(text: "\(mix.formattedBPM) BPM", trend: 0, accent: nil))]
+        }
+        // Direção do ajuste: pela tendência ao vivo e, já cravado, pelo destino comparado ao BPM original
+        let rising = shift.trend != 0 ? shift.trend > 0 : shift.target >= mix.effectiveBPM
+        let direction = rising ? Self.upColor : Self.downColor
+        let adjusting = shift.trend != 0
+        return [
+            Item(id: "bpm-\(songId)", kind: .bpm(
+                text: adjusting ? String(format: "%.1f BPM", shift.live) : "\(mix.formattedBPM) BPM",
+                trend: shift.trend,
+                accent: adjusting ? direction : nil
+            )),
+            Item(id: "arrow-\(shift.nextSongId)", kind: .arrow(direction)),
+            Item(id: "bpm-\(shift.nextSongId)", kind: .bpm(text: shift.targetText, trend: 0, accent: direction))
+        ]
+    }
+
     var body: some View {
+        let items = items
         HStack(spacing: 4) {
-            if let shift {
-                // Direção do ajuste: pela tendência ao vivo e, já cravado, pelo destino comparado ao BPM original
-                let rising = shift.trend != 0 ? shift.trend > 0 : shift.target >= mix.effectiveBPM
-                let direction = rising ? Self.upColor : Self.downColor
-                let adjusting = shift.trend != 0
-                LiveBPMBadge(
-                    text: adjusting ? String(format: "%.1f BPM", shift.live) : "\(mix.formattedBPM) BPM",
-                    trend: shift.trend,
-                    accent: adjusting ? direction : nil
-                )
-                .transition(.opacity)
+            ForEach(items) { item in
                 Group {
-                    Image(systemName: "arrow.right")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(direction)
-                    QualityBadge(text: String(format: "%.1f BPM", shift.target), accent: direction)
+                    switch item.kind {
+                    case .bpm(let text, let trend, let accent):
+                        LiveBPMBadge(text: text, trend: trend, accent: accent)
+                    case .arrow(let color):
+                        Image(systemName: "arrow.right")
+                            .font(.system(size: 8, weight: .bold))
+                            .foregroundStyle(color)
+                    }
                 }
-                .transition(.move(edge: .trailing).combined(with: .opacity))
-            } else {
-                QualityBadge(text: "\(mix.formattedBPM) BPM")
-                    .transition(.opacity)
+                .transition(.asymmetric(
+                    insertion: .move(edge: .trailing).combined(with: .opacity),
+                    removal: .opacity
+                ))
             }
             if !mix.camelot.isEmpty {
                 CamelotBadge(camelot: mix.camelot)
             }
         }
-        .animation(.spring(duration: 0.45, bounce: 0.12), value: shift != nil)
-        .animation(.easeInOut(duration: 0.3), value: shift?.trend)
+        .animation(.spring(duration: 0.45, bounce: 0.12), value: items.map(\.id))
+        .animation(.easeInOut(duration: 0.35), value: items)
     }
 }
 
-/// BPM ao vivo da faixa atual no ajuste de BPM, no estilo do `QualityBadge`, com a setinha (▲/▼) piscando enquanto muda.
+/// BPM no estilo do `QualityBadge`. Com cor (ajuste de BPM) ganha borda colorida e, enquanto o BPM muda, a setinha
+/// (▲/▼) pisca. Sem cor, é igual ao `QualityBadge` normal.
 private struct LiveBPMBadge: View {
     let text: String
     let trend: Int
@@ -530,7 +566,6 @@ private struct LiveBPMBadge: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: trend == 0)) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
             let blink = trend != 0 ? 0.45 + 0.55 * (0.5 + 0.5 * sin(t * 7.0)) : 1.0
-            let fg = accent ?? .white.opacity(0.72)
             HStack(spacing: 3) {
                 if trend != 0 {
                     Image(systemName: trend > 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
@@ -543,12 +578,12 @@ private struct LiveBPMBadge: View {
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .foregroundStyle(fg)
+            .foregroundStyle(accent ?? .white.opacity(0.72))
             .background(theme.isOLED ? Color.black : (accent.map { $0.opacity(0.13) } ?? Color.white.opacity(0.10)), in: Capsule())
             .overlay(
                 Capsule().strokeBorder(
-                    accent.map { $0.opacity(0.25 + 0.55 * blink) } ?? (theme.isOLED ? theme.badgeStroke : .clear),
-                    lineWidth: theme.isOLED || accent != nil ? 0.8 : 0
+                    accent.map { $0.opacity(trend != 0 ? 0.25 + 0.55 * blink : 0.5) } ?? (theme.isOLED ? theme.badgeStroke : .clear),
+                    lineWidth: accent != nil ? 0.8 : (theme.isOLED ? 0.65 : 0)
                 )
             )
         }
