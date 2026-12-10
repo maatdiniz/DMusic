@@ -1,16 +1,16 @@
 import SwiftUI
 
-/// Palco da capa na tela de reprodução. A capa ganha um filete de luz (halo) correndo pela borda nas transições.
+/// Palco da capa na tela de reprodução. As capas não têm luz na borda (só a opcional do ajuste de BPM).
 ///
 /// - `.idle`: capa normal (com deslizar para trocar de faixa).
 /// - `.ramping` (ajuste de BPM da faixa A): a capa continua inteira e só o indicador de BPM embaixo dela mostra o BPM
 ///   subindo ou descendo. A luz correndo pela borda (cor = BPM subindo ou descendo) é opcional (Ajustes → Animações).
 /// - `.mixing` (as duas faixas tocando): o palco vai de borda a borda da tela (sem o recuo lateral); a capa de A desliza
 ///   para a esquerda e a de B entra pela direita, cada uma mostrando cerca de metade, no tamanho normal e com um vão
-///   entre elas; cada uma com sua luz correndo (verde = A, âmbar = B).
-/// - `.settling`: B desliza até o centro e A sai pela esquerda; a luz de B se apaga e ela fica como a capa atual.
+///   entre elas.
+/// - `.settling`: B desliza até o centro e A sai pela esquerda; ela fica como a capa atual.
 ///
-/// As capas ficam sempre retas; só a luz da borda se move.
+/// As capas ficam sempre retas.
 struct CoverStageView: View {
     let stageMode: CoverStageMode
     let currentCoverArt: String?
@@ -48,7 +48,6 @@ struct CoverStageView: View {
 
     @State private var phaseStart = Date()
     @State private var haloStartA: Date?
-    @State private var haloStartB: Date?
     @State private var pausedAt: Date?
     @State private var cameFromRamping = false
     /// Luz do ajuste de BPM: acesa só enquanto o BPM está mudando (sobe/desce), apagada depois.
@@ -90,11 +89,9 @@ struct CoverStageView: View {
                     // A tela foi recriada no meio do mix: já mostra as meias capas posicionadas
                     phaseStart = now.addingTimeInterval(-10)
                     haloStartA = now.addingTimeInterval(-2)
-                    haloStartB = now.addingTimeInterval(-2)
                 case .settling:
                     phaseStart = now
                     haloStartA = now.addingTimeInterval(-2)
-                    haloStartB = now.addingTimeInterval(-2)
                     if isPlaying { scheduleSettleFinish(after: Self.settleTotal) }
                 }
             }
@@ -112,21 +109,17 @@ struct CoverStageView: View {
                 switch newMode {
                 case .idle:
                     haloStartA = nil
-                    haloStartB = nil
                     cameFromRamping = false
                 case .ramping:
                     haloStartA = now
-                    haloStartB = nil
                     cameFromRamping = false
                     haloOn = liveBPMTrend != 0
                     haloChangedAt = now
                 case .mixing:
                     cameFromRamping = (oldMode == .ramping)
                     if oldMode != .ramping || haloStartA == nil { haloStartA = now }
-                    haloStartB = now
                 case .settling:
                     if haloStartA == nil { haloStartA = now.addingTimeInterval(-2) }
-                    if haloStartB == nil { haloStartB = now.addingTimeInterval(-2) }
                     if isPlaying { scheduleSettleFinish(after: Self.settleTotal) }
                 }
             }
@@ -151,7 +144,6 @@ struct CoverStageView: View {
                         let delta = now.timeIntervalSince(paused)
                         phaseStart = clickedPhaseStart(after: delta)
                         haloStartA = haloStartA?.addingTimeInterval(delta)
-                        haloStartB = haloStartB?.addingTimeInterval(delta)
                         pausedAt = nil
                     }
                     if stageMode == .settling {
@@ -214,7 +206,6 @@ struct CoverStageView: View {
     private func stageContent(side S: CGFloat, at date: Date) -> some View {
         let t = max(0, date.timeIntervalSince(phaseStart))
         let angleA = Self.haloAngle(since: haloStartA, at: date, speed: Self.haloSpeed * Double(max(rateA, 0.5)), rampUp: 0.5)
-        let angleB = Self.haloAngle(since: haloStartB, at: date, speed: Self.haloSpeed, rampUp: 0.35)
 
         switch stageMode {
         case .idle:
@@ -222,9 +213,9 @@ struct CoverStageView: View {
         case .ramping:
             rampingStage(S: S, t: t, date: date, angleA: angleA)
         case .mixing:
-            mixingStage(S: S, t: t, angleA: angleA, angleB: angleB)
+            mixingStage(S: S, t: t, angleA: angleA)
         case .settling:
-            settlingStage(S: S, t: t, angleA: angleA, angleB: angleB)
+            settlingStage(S: S, t: t)
         }
     }
 
@@ -314,33 +305,28 @@ struct CoverStageView: View {
         .frame(width: S, height: S)
     }
 
-    // Capa com a luz correndo pela borda
-    private func lightCover(art: String?, side: CGFloat, angle: Double, color: Color, x: CGFloat, haloAlpha: Double = 1) -> some View {
-        ZStack {
-            CoverFaceView(coverArt: art, side: side)
-            CoverHaloRing(side: side, angle: angle, color: color)
-                .opacity(haloAlpha)
-        }
-        .offset(x: x)
+    // Capa deslocada na horizontal (meias capas da mixagem)
+    private func slidingCover(art: String?, side: CGFloat, x: CGFloat) -> some View {
+        CoverFaceView(coverArt: art, side: side)
+            .offset(x: x)
     }
 
     // As duas faixas tocando: metade de cada capa, no tamanho normal, com um vão entre elas e indo até as bordas da tela.
-    private func mixingStage(S: CGFloat, t: Double, angleA: Double, angleB: Double) -> some View {
+    private func mixingStage(S: CGFloat, t: Double, angleA: Double) -> some View {
         let W = S + 2 * edgeBleed                                       // largura inteira da tela (sem o recuo lateral)
         let half = (S + CoverStageMetrics.coverGap) / 2                 // centro de cada capa quando as duas estão em repouso
         let slide = Self.ease((t - Self.slideDelay) / Self.slideDuration)
         let xA = -half * slide                                          // A vai para a esquerda: sobra a parte da direita
         let xB = Self.lerp(W / 2 + S / 2, half, slide)                  // B entra pela direita, de fora da tela
-        // A luz do ajuste de BPM (se estava acesa) se apaga; só então acende a verde, que é da troca de faixa
+        // A luz do ajuste de BPM (se estava acesa) se apaga quando a mixagem começa
         let rampCarry = (bpmLight && cameFromRamping && haloOn) ? 1 - Double(Self.ease(t / 0.35)) : 0
-        let haloA = Double(Self.ease((t - Self.slideDelay) / 0.35))     // acende junto com o deslize, não antes
         let chipAlpha = Double(Self.ease((t - 0.45) / 0.4))
         let chipY = chipOffsetY(S: S)
 
         return ZStack {
             ZStack {
-                lightCover(art: coverArtB ?? currentCoverArt, side: S, angle: angleB, color: Self.amberLED, x: xB)
-                lightCover(art: coverArtA ?? currentCoverArt, side: S, angle: angleA, color: Self.greenLED, x: xA, haloAlpha: haloA)
+                slidingCover(art: coverArtB ?? currentCoverArt, side: S, x: xB)
+                slidingCover(art: coverArtA ?? currentCoverArt, side: S, x: xA)
                 if rampCarry > 0.01 {
                     CoverHaloRing(side: S, angle: angleA, color: Self.rampColor(rate: rateA))
                         .opacity(rampCarry)
@@ -367,23 +353,21 @@ struct CoverStageView: View {
         .frame(width: W, height: S)
     }
 
-    // Fim do mix: B vai ao centro, A sai pela esquerda e a luz de B se apaga; as capas nunca mudam de tamanho
-    private func settlingStage(S: CGFloat, t: Double, angleA: Double, angleB: Double) -> some View {
+    // Fim do mix: B vai ao centro e A sai pela esquerda; as capas nunca mudam de tamanho
+    private func settlingStage(S: CGFloat, t: Double) -> some View {
         let W = S + 2 * edgeBleed
         let half = (S + CoverStageMetrics.coverGap) / 2
         let slide = Self.ease(t / Self.settleSlide)
         let xB = Self.lerp(half, 0, slide)
         let xA = Self.lerp(-half, -(W / 2 + S / 2), slide)          // sai de vez pela esquerda
-        let dissolve = Self.ease((t - Self.dissolveDelay) / Self.dissolveDuration)
         let chipFade = max(0, 1 - Double(Self.ease(t / 0.3)))
 
         return ZStack {
             ZStack {
                 if slide < 0.99 {
-                    lightCover(art: coverArtA, side: S, angle: angleA, color: Self.greenLED, x: xA)
+                    slidingCover(art: coverArtA, side: S, x: xA)
                 }
-                lightCover(art: coverArtB ?? currentCoverArt, side: S, angle: angleB, color: Self.amberLED, x: xB,
-                           haloAlpha: Double(1 - dissolve))
+                slidingCover(art: coverArtB ?? currentCoverArt, side: S, x: xB)
             }
             .frame(width: W, height: S)
             .mask { Rectangle().frame(width: W, height: S * 1.5) }

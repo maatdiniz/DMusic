@@ -749,15 +749,6 @@ struct ScrollingSpectrogramView: View {
                             .foregroundStyle(Self.deckBColor)
                     }
 
-                    if !snap.hasStartedIncoming {
-                        Text("CUE")
-                            .font(.system(size: 8.5, weight: .black, design: .rounded))
-                            .foregroundStyle(Self.deckBColor)
-                            .padding(.horizontal, 4.5)
-                            .padding(.vertical, 1)
-                            .background(Self.deckBColor.opacity(0.18), in: Capsule())
-                    }
-
                     Text(titleB)
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(.white.opacity(0.62))
