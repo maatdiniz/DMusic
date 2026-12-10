@@ -78,7 +78,9 @@ struct NowPlayingView: View {
                 bottomDock
             }
             .padding(.horizontal, 20)
-            .padding(.bottom, 12)
+            // A tela ocupa o iPhone inteiro (ver `MainTabView`): o conteúdo desvia da Dynamic Island e da barra inferior
+            .padding(.top, safeInsets.top)
+            .padding(.bottom, 12 + safeInsets.bottom)
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showQueue) { QueueView() }
@@ -97,6 +99,13 @@ struct NowPlayingView: View {
         }
         .onDisappear { NerdStatsModel.shared.stop(clear: false) }
         .modifier(DragToMiniPlayerModifier(excludedRect: nerdFrame) { player.showNowPlaying = false })
+    }
+
+    /// Margens da Dynamic Island e da barra inferior, lidas da janela: a tela é apresentada ignorando a área segura
+    /// (para subir e descer como um bloco só, com o fundo até o topo) e aplica essas margens só no conteúdo.
+    private var safeInsets: UIEdgeInsets {
+        let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+        return (windows.first { $0.isKeyWindow } ?? windows.first)?.safeAreaInsets ?? .zero
     }
 
     // MARK: - Subviews
@@ -1171,12 +1180,7 @@ private struct DragToMiniPlayerModifier: ViewModifier {
         let progress = min(max(dragY / 520, 0), 1)
         content
             .scaleEffect(1 - progress * 0.05, anchor: .top)
-            // Máscara (e não `clipShape`): o recorte ficaria limitado à área segura e cortaria o fundo da tela na altura
-            // da Dynamic Island, deixando a tela de trás aparecer ali. A máscara cobre a tela toda, até o topo.
-            .mask {
-                RoundedRectangle(cornerRadius: progress * 28, style: .continuous)
-                    .ignoresSafeArea()
-            }
+            .clipShape(RoundedRectangle(cornerRadius: progress * 28, style: .continuous))
             .offset(y: dragY)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 10, coordinateSpace: .global)

@@ -40,7 +40,10 @@ struct MainTabView: View {
         .animation(.easeInOut(duration: 0.2), value: player.currentSong?.id)
         .overlay {
             if player.showNowPlaying {
+                // Tela inteira (inclusive atrás da Dynamic Island): o fundo, a animação de entrada e o arrasto para
+                // reduzir movem um bloco só. O conteúdo aplica as margens da área segura por conta própria.
                 NowPlayingView()
+                    .ignoresSafeArea()
                     .transition(.move(edge: .bottom))
                     .zIndex(10)
             }
