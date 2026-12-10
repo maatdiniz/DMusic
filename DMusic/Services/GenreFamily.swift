@@ -57,6 +57,7 @@ nonisolated enum GenreTaxonomy {
 
     /// Todas as regras que casarem valem; por família fica o subgênero mais específico.
     private static let rules: [Rule] = [
+        Rule(keys: ["guaracha", "aleteo"], tags: [(.house, "Guaracha"), (.latin, "Guaracha")]),
         Rule(keys: ["deep house"], tags: [(.house, "Deep House")]),
         Rule(keys: ["tech house", "tech-house"], tags: [(.house, "Tech House"), (.techno, nil)]),
         Rule(keys: ["progressive house", "prog house"], tags: [(.house, "Progressive House")]),
@@ -103,12 +104,14 @@ nonisolated enum GenreTaxonomy {
             .trimmingCharacters(in: .whitespaces)
     }
 
-    /// Etiquetas de uma única tag de gênero (sem dividir).
+    /// Etiquetas de uma única tag de gênero (sem dividir). Tags sem regra própria (ou com famílias escolhidas à mão)
+    /// viram subgênero com o próprio nome, para poderem ser tocadas sozinhas (ex.: "Guaracha").
     static func tags(forTag raw: String) -> Set<GenreTag> {
         let g = fold(raw)
         if g.isEmpty { return [] }
+        let name = raw.trimmingCharacters(in: .whitespaces)
         if let forced = GenreOverrides.shared.families(for: g) {
-            return Set(forced.map { GenreTag(family: $0, sub: nil) })
+            return Set(forced.map { GenreTag(family: $0, sub: fold($0.rawValue) == g ? nil : name) })
         }
         var best: [GenreFamily: String?] = [:]
         var consumed = false
@@ -120,15 +123,22 @@ nonisolated enum GenreTaxonomy {
                 best[fam] = sub
             }
         }
-        if !consumed { return [GenreTag(family: .other, sub: nil)] }
+        if !consumed { return [GenreTag(family: .other, sub: name)] }
         return Set(best.map { GenreTag(family: $0.key, sub: $0.value) })
     }
 
-    /// Etiquetas automáticas de uma música (tags do arquivo), sem os ajustes do usuário.
-    static func autoTags(for song: Song) -> Set<GenreTag> {
+    /// Tags de gênero do arquivo de uma música (já divididas).
+    static func fileTags(for song: Song) -> [String] {
         var raws: [String] = []
         if let g = song.genre { raws += g.components(separatedBy: separators) }
         raws += (song.genres ?? []).map(\.name)
+        return raws.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    }
+
+    /// Etiquetas automáticas de uma música (tags do arquivo + tags extras escolhidas pelo usuário), sem os ajustes de
+    /// família.
+    static func autoTags(for song: Song) -> Set<GenreTag> {
+        let raws = fileTags(for: song) + GenreAssignments.shared.extraTags(songId: song.id, albumId: song.albumId)
         var out = Set<GenreTag>()
         for r in raws { out.formUnion(tags(forTag: r)) }
         // "Outros" só vale quando nenhuma outra família casou

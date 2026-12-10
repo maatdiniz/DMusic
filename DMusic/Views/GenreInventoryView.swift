@@ -28,7 +28,15 @@ struct GenreInventoryView: View {
     private var groups: [Group] {
         _ = revision
         var byFamily: [GenreFamily: [Entry]] = [:]
-        for g in genres {
+        // Subgêneros criados no app (Ajustar gêneros) que não existem em nenhum arquivo do servidor
+        let extraOnly = GenreAssignments.shared.allExtraTags()
+            .filter { tag in !genres.contains { $0.value.compare(tag, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame } }
+            .map { tag -> GenreInfo in
+                let first = GenreTaxonomy.tags(forTag: tag).first
+                let count = library.loaded ? first.map { library.count(family: $0.family, sub: $0.sub) } : nil
+                return GenreInfo(value: tag, songCount: count, albumCount: nil)
+            }
+        for g in genres + extraOnly {
             let tags = GenreTaxonomy.tags(forTag: g.value)
             for t in (tags.isEmpty ? [GenreTag(family: .other, sub: nil)] : Array(tags)) {
                 byFamily[t.family, default: []].append(Entry(genre: g, sub: t.sub))
@@ -62,7 +70,7 @@ struct GenreInventoryView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(e.genre.value.isEmpty ? "(vazio)" : e.genre.value).foregroundStyle(.primary)
                                     HStack(spacing: 6) {
-                                        if let sub = e.sub { Text(sub) }
+                                        if let sub = e.sub, sub != e.genre.value { Text(sub) }
                                         Text("\(e.genre.songCount ?? 0) músicas")
                                     }
                                     .font(.caption).foregroundStyle(.secondary)
