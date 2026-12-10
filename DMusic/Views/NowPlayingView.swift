@@ -1171,7 +1171,12 @@ private struct DragToMiniPlayerModifier: ViewModifier {
         let progress = min(max(dragY / 520, 0), 1)
         content
             .scaleEffect(1 - progress * 0.05, anchor: .top)
-            .clipShape(RoundedRectangle(cornerRadius: progress * 28, style: .continuous))
+            // Máscara (e não `clipShape`): o recorte ficaria limitado à área segura e cortaria o fundo da tela na altura
+            // da Dynamic Island, deixando a tela de trás aparecer ali. A máscara cobre a tela toda, até o topo.
+            .mask {
+                RoundedRectangle(cornerRadius: progress * 28, style: .continuous)
+                    .ignoresSafeArea()
+            }
             .offset(y: dragY)
             .simultaneousGesture(
                 DragGesture(minimumDistance: 10, coordinateSpace: .global)
