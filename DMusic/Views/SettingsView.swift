@@ -359,7 +359,11 @@ struct SettingsView: View {
     @State private var coverUsage: Int64 = 0
     /// Atraso do AirPlay (ms) que o espectrograma compensa; o iOS não informa esse valor direito.
     @AppStorage(OutputLatency.airPlayKey) private var airPlayDelayMs = OutputLatency.airPlayDefaultMs
+    /// Opção escondida (toque longo no raio do espectrograma): o ajuste de intensidade só aparece com ela ligada.
+    @AppStorage(BeatTorch.enabledKey) private var beatTorchOn = false
+    @AppStorage(BeatTorch.levelKey) private var beatTorchLevel = BeatTorch.defaultLevel
     @State private var showMixWarning = false
+    @AppStorage(CoverStageView.bpmLightKey) private var coverBPMLight = false
 
     var body: some View {
         @Bindable var settings = settings
@@ -376,6 +380,13 @@ struct SettingsView: View {
                             footer: settings.appearance.footerNote
                         ) {
                             AppearanceSelectorView(selection: $settings.appearance)
+                        }
+
+                        DarkCardSection(
+                            "Animações",
+                            footer: "Desligada, a mudança de BPM da faixa atual aparece só no indicador embaixo da capa."
+                        ) {
+                            DarkToggleRow(title: "Luz na capa ao mudar o BPM", isOn: $coverBPMLight)
                         }
 
                         DarkCardSection(
@@ -426,6 +437,27 @@ struct SettingsView: View {
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
+                            if beatTorchOn {
+                                DarkCardDivider()
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("Lanterna na batida")
+                                            .font(.subheadline)
+                                            .foregroundStyle(.white)
+                                        Spacer()
+                                        Text("\(Int((beatTorchLevel * 100).rounded()))%")
+                                            .font(.subheadline.monospacedDigit())
+                                            .foregroundStyle(theme.secondaryText)
+                                    }
+                                    Slider(value: $beatTorchLevel, in: 0.1...1.0, step: 0.05)
+                                        .tint(Color.yellow)
+                                    Text("Intensidade da lanterna, igual em todas as batidas. Para desligar, segure o raio no espectrograma.")
+                                        .font(.caption)
+                                        .foregroundStyle(theme.secondaryText)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 10)
+                            }
                         }
 
                         DarkCardSection(

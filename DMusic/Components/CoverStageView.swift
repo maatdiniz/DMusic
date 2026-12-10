@@ -3,8 +3,8 @@ import SwiftUI
 /// Palco da capa na tela de reprodução. A capa ganha um filete de luz (halo) correndo pela borda nas transições.
 ///
 /// - `.idle`: capa normal (com deslizar para trocar de faixa).
-/// - `.ramping` (ajuste de BPM da faixa A): a capa continua inteira, com a luz correndo pela borda (cor = BPM subindo
-///   ou descendo).
+/// - `.ramping` (ajuste de BPM da faixa A): a capa continua inteira e só o indicador de BPM embaixo dela mostra o BPM
+///   subindo ou descendo. A luz correndo pela borda (cor = BPM subindo ou descendo) é opcional (Ajustes → Animações).
 /// - `.mixing` (as duas faixas tocando): o palco vai de borda a borda da tela (sem o recuo lateral); a capa de A desliza
 ///   para a esquerda e a de B entra pela direita, cada uma mostrando cerca de metade, no tamanho normal e com um vão
 ///   entre elas; cada uma com sua luz correndo (verde = A, âmbar = B).
@@ -31,6 +31,10 @@ struct CoverStageView: View {
 
     // MARK: Cinemática
 
+    /// Ajustes → Animações: luz correndo pela borda da capa (e pílula piscando) enquanto o BPM da faixa atual muda.
+    /// Desligada por padrão: o ajuste de BPM aparece só no indicador embaixo da capa.
+    static let bpmLightKey = "cover_bpm_light"
+
     private static let haloSpeed: Double = 200.0     // °/s do filete de luz na borda
     private static let slideDelay = 0.50             // início do deslize lateral das meias capas
     private static let slideDuration = 0.85
@@ -56,6 +60,7 @@ struct CoverStageView: View {
     @State private var coverSwiping = false
     @State private var coverRevealPending = false
     @State private var coverHidden = false
+    @AppStorage(CoverStageView.bpmLightKey) private var bpmLight = false
 
     var body: some View {
         Color.clear
@@ -286,12 +291,13 @@ struct CoverStageView: View {
         }
     }
 
-    // Ajuste de BPM: capa intacta; a luz corre pela borda só enquanto o BPM está mudando
+    // Ajuste de BPM: capa intacta; a luz corre pela borda só enquanto o BPM está mudando (se ligada nos Ajustes).
+    // Sem ela, o indicador de BPM embaixo da capa muda sem piscar.
     private func rampingStage(S: CGFloat, t: Double, date: Date, angleA: Double) -> some View {
         let sinceChange = date.timeIntervalSince(haloChangedAt)
-        let level = haloOn ? Double(Self.ease(sinceChange / 0.4)) : 1 - Double(Self.ease(sinceChange / 0.5))
+        let level = !bpmLight ? 0 : haloOn ? Double(Self.ease(sinceChange / 0.4)) : 1 - Double(Self.ease(sinceChange / 0.5))
         let accent = Self.rampColor(rate: rateA)
-        let blink = 0.45 + 0.55 * (0.5 + 0.5 * sin(t * 7.0))
+        let blink = bpmLight ? 0.45 + 0.55 * (0.5 + 0.5 * sin(t * 7.0)) : 1.0
         let chipAlpha = Double(Self.ease(t / 0.45))
         return ZStack {
             CoverFaceView(coverArt: coverArtA ?? currentCoverArt, side: S)
@@ -326,7 +332,7 @@ struct CoverStageView: View {
         let xA = -half * slide                                          // A vai para a esquerda: sobra a parte da direita
         let xB = Self.lerp(W / 2 + S / 2, half, slide)                  // B entra pela direita, de fora da tela
         // A luz do ajuste de BPM (se estava acesa) se apaga; só então acende a verde, que é da troca de faixa
-        let rampCarry = (cameFromRamping && haloOn) ? 1 - Double(Self.ease(t / 0.35)) : 0
+        let rampCarry = (bpmLight && cameFromRamping && haloOn) ? 1 - Double(Self.ease(t / 0.35)) : 0
         let haloA = Double(Self.ease((t - Self.slideDelay) / 0.35))     // acende junto com o deslize, não antes
         let chipAlpha = Double(Self.ease((t - 0.45) / 0.4))
         let chipY = chipOffsetY(S: S)

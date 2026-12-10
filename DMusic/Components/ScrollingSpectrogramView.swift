@@ -177,6 +177,89 @@ nonisolated enum OutputLatency {
     }
 }
 
+/// Lanterna do iPhone piscando nas batidas (opção escondida: toque longo no raio do espectrograma). Usa a mesma grade e o
+/// mesmo tempo compensado (Bluetooth/AirPlay) do piscar da agulha, então pisca junto com o que se ouve. Todas as batidas
+/// piscam iguais, na intensidade escolhida nos Ajustes (padrão: média). Mexer na lanterna é uma chamada ao sistema que
+/// pode levar alguns ms, então tudo roda numa fila própria, fora da thread principal.
+@MainActor
+final class BeatTorch {
+    static let enabledKey = "spectrogram_beat_torch"
+    /// Intensidade da lanterna (0,1–1,0), igual em todas as batidas.
+    static let levelKey = "spectrogram_beat_torch_level"
+    static let defaultLevel = 0.5
+    /// Quanto tempo a lanterna fica acesa em cada batida.
+    private static let pulseDuration = 0.08
+
+    /// A lanterna leva alguns ms para acender de verdade: dispara um pouco antes da batida.
+    private static let ignitionLead = 0.03
+    private let queue = DispatchQueue(label: "dmusic.beat-torch", qos: .userInteractive)
+    /// Só é mexida dentro de `queue` (o `AVCaptureDevice` não é Sendable).
+    private nonisolated(unsafe) static let device: AVCaptureDevice? = {
+        let d = AVCaptureDevice.default(for: .video)
+        return (d?.hasTorch ?? false) ? d : nil
+    }()
+    private let hasTorch = BeatTorch.device != nil
+    private var lastBeatKey: String?
+    /// Cada pulso tem um número; o "apagar" agendado só vale se nenhum pulso novo começou depois dele.
+    private var pulseSerial = 0
+    private var isLit = false
+
+    var isAvailable: Bool { hasTorch }
+
+    /// Chamar a cada quadro com o tempo compensado da faixa que está tocando.
+    func tick(songId: String, time: Double, rate: Double, beats: [Double], level: Double) {
+        guard hasTorch, !beats.isEmpty else { return }
+        let t = time + Self.ignitionLead * rate
+        var lo = 0, hi = beats.count
+        while lo < hi { let mid = (lo + hi) / 2; if beats[mid] < t { lo = mid + 1 } else { hi = mid } }
+        let idx = lo - 1
+        guard idx >= 0 else { return }
+        let key = "\(songId)#\(idx)"
+        guard key != lastBeatKey else { return }
+        lastBeatKey = key
+        // Só pisca se a batida acabou de passar (num pulo de posição ou retomada, não acende "atrasado")
+        let since = (t - beats[idx]) / max(rate, 0.05)
+        guard since >= 0, since < 0.08 else { return }
+        pulse(level: Float(min(max(level, 0.1), 1.0)), duration: Self.pulseDuration)
+    }
+
+    /// Apaga a lanterna na hora (pausa, opção desligada, tela fechada).
+    func off() {
+        lastBeatKey = nil
+        pulseSerial += 1
+        guard isLit else { return }
+        isLit = false
+        queue.async { Self.set(level: 0) }
+    }
+
+    private func pulse(level: Float, duration: Double) {
+        guard hasTorch else { return }
+        pulseSerial += 1
+        let serial = pulseSerial
+        isLit = true
+        queue.async { Self.set(level: level) }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard let self, self.pulseSerial == serial else { return }
+            self.isLit = false
+            self.queue.async { Self.set(level: 0) }
+        }
+    }
+
+    private nonisolated static func set(level: Float) {
+        guard let device else { return }
+        do {
+            try device.lockForConfiguration()
+            if level > 0 {
+                try device.setTorchModeOn(level: min(level, AVCaptureDevice.maxAvailableTorchLevel))
+            } else {
+                device.torchMode = .off
+            }
+            device.unlockForConfiguration()
+        } catch {}
+    }
+}
+
 /// Contagem de compassos e batidas de uma faixa (1.1, 1.2, 1.3, 1.4, 2.1 …). Não existe compasso 0: se a faixa começa
 /// com batidas antes do primeiro compasso inteiro (anacruse), elas formam o compasso 1 e o primeiro compasso inteiro é o 2.
 nonisolated enum BarCounting {
@@ -363,6 +446,10 @@ struct ScrollingSpectrogramView: View {
     @State private var windowBars: Double = 6.0
     /// Piscar na agulha a cada batida que passa por ela (maior no 1 do compasso).
     @AppStorage("spectrogram_beat_flash") private var beatFlash = true
+    /// Opção escondida (toque longo no raio): a lanterna do iPhone pisca junto com a agulha.
+    @AppStorage(BeatTorch.enabledKey) private var beatTorchOn = false
+    @AppStorage(BeatTorch.levelKey) private var beatTorchLevel = BeatTorch.defaultLevel
+    @State private var torch = BeatTorch()
     /// Com "Reduzir Movimento" ligado no iOS o piscar nunca é desenhado (labirintite, fotossensibilidade).
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -397,12 +484,13 @@ struct ScrollingSpectrogramView: View {
 
             // Canais de onda (toda a largura da tela). 30 fps basta para a onda rolar com um deck só (≈1,5 px por quadro);
             // 60 fps durante a mixagem e com o piscar ligado
-            TimelineView(.animation(minimumInterval: (player.coverStageMode != .idle || (beatFlash && !reduceMotion)) ? 1.0 / 60.0 : 1.0 / 30.0, paused: !player.isPlaying)) { timeline in
+            TimelineView(.animation(minimumInterval: (player.coverStageMode != .idle || ((beatFlash || beatTorchOn) && !reduceMotion)) ? 1.0 / 60.0 : 1.0 / 30.0, paused: !player.isPlaying)) { timeline in
                 let liveSnap = player.liveDeckSnapshot()
                 let cache = spectralCache
                 let bitmaps = waveBitmaps
                 let _ = model.update(now: timeline.date, snap: liveSnap, dual: Self.isDual(liveSnap), latency: model.measuredLatency, hasData: { cache[$0] != nil })
                 let lanes = model.lanes
+                let _ = driveTorch(lanes: lanes, cache: cache)
                 let plan = liveSnap.plan
                 // Janela em segundos = compassos visíveis × duração de um compasso de A (no andamento atual, com o pitch)
                 let bpmA = liveSnap.nominalBPMA > 0 ? liveSnap.nominalBPMA
@@ -459,12 +547,29 @@ struct ScrollingSpectrogramView: View {
                 try? await Task.sleep(for: .seconds(2))
             }
         }
+        .onChange(of: player.isPlaying) { _, playing in
+            if !playing { torch.off() }
+        }
+        .onChange(of: beatTorchOn) { _, on in
+            if !on { torch.off() }
+        }
+        .onDisappear { torch.off() }
         .task(id: extractKeyA) {
             await ensureExtracted(songId: activeIdA)
         }
         .task(id: extractKeyB) {
             await ensureExtracted(songId: activeIdB)
         }
+    }
+
+    /// Lanterna na batida: segue o canal de cima (A) e, quando ele não está mais tocando, o de baixo (B). Respeita
+    /// "Reduzir Movimento" como o piscar da agulha.
+    private func driveTorch(lanes: [SpectrogramLaneModel.Lane], cache: [String: TrackSpectralData]) {
+        guard beatTorchOn, !reduceMotion, player.isPlaying else { return }
+        let lane = lanes.first { l in l.role == .top && l.playing && (cache[l.id].map { l.time < $0.duration } ?? false) }
+            ?? lanes.first { $0.role == .bottom && $0.playing }
+        guard let lane, let data = cache[lane.id] else { return }
+        torch.tick(songId: lane.id, time: lane.time, rate: lane.rate, beats: data.beats, level: beatTorchLevel)
     }
 
     // MARK: - Cabeçalho Estilo Rekordbox (Decks A e B • BPM ao vivo + Pitch % + Zoom)
@@ -565,22 +670,35 @@ struct ScrollingSpectrogramView: View {
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
 
-                // Piscar a cada batida na agulha (liga/desliga)
-                Button {
-                    beatFlash.toggle()
-                } label: {
+                // Piscar a cada batida na agulha (toque liga/desliga). Escondido: toque longo liga/desliga a lanterna
+                // do iPhone piscando nas batidas (o raio ganha um ponto amarelo quando ela está ligada)
+                HStack(spacing: 3) {
                     Image(systemName: beatFlash ? "bolt.fill" : "bolt.slash")
                         .font(.system(size: 10, weight: .bold))
                         .foregroundStyle(beatFlash ? Color(red: 1.0, green: 0.30, blue: 0.25) : .white.opacity(0.55))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(theme.isOLED ? Color.black : Color.white.opacity(0.10), in: Capsule())
-                        .overlay(
-                            Capsule().strokeBorder(theme.isOLED ? Color.white.opacity(0.20) : Color.clear, lineWidth: 0.7)
-                        )
+                    if beatTorchOn && torch.isAvailable {
+                        Circle()
+                            .fill(Color.yellow)
+                            .frame(width: 4, height: 4)
+                    }
                 }
-                .buttonStyle(.plain)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(theme.isOLED ? Color.black : Color.white.opacity(0.10), in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(theme.isOLED ? Color.white.opacity(0.20) : Color.clear, lineWidth: 0.7)
+                )
+                .contentShape(Capsule())
+                .onTapGesture { beatFlash.toggle() }
+                .onLongPressGesture(minimumDuration: 0.8) {
+                    guard torch.isAvailable else { return }
+                    beatTorchOn.toggle()
+                    UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityAddTraits(.isButton)
                 .accessibilityLabel(beatFlash ? "Desligar o piscar das batidas" : "Ligar o piscar das batidas")
+                .accessibilityAction { beatFlash.toggle() }
 
                 // Zoom cíclico (4 / 6 / 10 compassos)
                 Button {
