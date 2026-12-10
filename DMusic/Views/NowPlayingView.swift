@@ -6,8 +6,6 @@ struct NowPlayingView: View {
     @State private var showQueue = false
     @State private var showAddToPlaylist = false
     @State private var showAutomixStudio = false
-    /// Altura livre entre a base da capa e o título da música (para centralizar o BPM das capas na mixagem).
-    @State private var stageGap: CGFloat = 60
     @AppStorage("nowplaying_spectrogram_mode") private var showSpectrogram = false
     /// Modo nerd: véu de depuração por cima da capa/espectrograma (liga e desliga na fila de reprodução).
     @AppStorage("nerd_mode") private var nerdMode = false
@@ -48,21 +46,15 @@ struct NowPlayingView: View {
                             coverArtA: player.stageCoverArtA,
                             coverArtB: player.stageCoverArtB,
                             rateA: player.stageRateA,
-                            bpmA: player.liveAnimatedBPM ?? player.stageBPMA,
-                            bpmB: player.stageBPMB,
                             liveBPMTrend: player.liveBPMTrend,
                             isPlaying: player.isPlaying,
                             onSettlingFinished: { player.finishCoverStageSettling() },
                             onSwipeNext: { player.next() },
-                            onSwipePrevious: { player.previous() },
-                            chipGap: stageGap
+                            onSwipePrevious: { player.previous() }
                         )
                     }
                     }
                     Spacer(minLength: 0)
-                        .background(GeometryReader { geo in
-                            Color.clear.preference(key: StageGapKey.self, value: geo.size.height)
-                        })
 
                 }
                 .frame(maxHeight: .infinity)
@@ -93,7 +85,6 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showAddToPlaylist) {
             if let s = player.currentSong { AddToPlaylistSheet(songs: [s]) }
         }
-        .onPreferenceChange(StageGapKey.self) { stageGap = $0 }
         .sheet(isPresented: $showAutomixStudio) {
             AutomixStudioSheet()
                 .presentationDetents([.medium, .large])
@@ -1125,11 +1116,6 @@ private struct NowPlayingScrubberView: View {
     }
 }
 
-/// Altura livre entre a base da capa e o título da música (medida no `Spacer` entre os dois).
-private struct StageGapKey: PreferenceKey {
-    static let defaultValue: CGFloat = 60
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
-}
 
 
 /// Arrastar a tela de reprodução para baixo a reduz para o miniplayer.

@@ -17,15 +17,11 @@ struct CoverStageView: View {
     let coverArtA: String?
     let coverArtB: String?
     let rateA: Float
-    let bpmA: Double?
-    let bpmB: Double?
     let liveBPMTrend: Int
     let isPlaying: Bool
     let onSettlingFinished: () -> Void
     let onSwipeNext: () -> Void
     let onSwipePrevious: () -> Void
-    /// Altura livre entre a base da capa e o título da música (o indicador de BPM fica no meio dela).
-    var chipGap: CGFloat = 60
     /// Recuo lateral da tela de reprodução. Na transição de faixa o palco ignora esse recuo e vai de borda a borda.
     var edgeBleed: CGFloat = 20
 
@@ -43,8 +39,6 @@ struct CoverStageView: View {
     private static let dissolveDuration = 0.62
     private static var settleTotal: Double { dissolveDelay + dissolveDuration + 0.08 }
 
-    private static let greenLED = Color(red: 0.12, green: 0.88, blue: 0.42)
-    private static let amberLED = Color(red: 1.0, green: 0.62, blue: 0.12)
 
     @State private var phaseStart = Date()
     @State private var haloStartA: Date?
@@ -194,12 +188,6 @@ struct CoverStageView: View {
         rate >= 1 ? Color(red: 0.72, green: 0.36, blue: 1.0) : Color(red: 1.0, green: 0.34, blue: 0.38)
     }
 
-    /// Posição vertical (a partir do centro do palco) do indicador de BPM: no vão entre a base da capa e o título.
-    private func chipOffsetY(S: CGFloat) -> CGFloat {
-        let center = chipGap * 0.42
-        return S / 2 + min(max(center, 16), max(chipGap - 30, 16))
-    }
-
     // MARK: Fases
 
     @ViewBuilder
@@ -312,37 +300,18 @@ struct CoverStageView: View {
         let xB = Self.lerp(W / 2 + S / 2, half, slide)                  // B entra pela direita, de fora da tela
         // A luz do ajuste de BPM (se estava acesa) se apaga quando a mixagem começa
         let rampCarry = (bpmLight && cameFromRamping && haloOn) ? 1 - Double(Self.ease(t / 0.35)) : 0
-        let chipAlpha = Double(Self.ease((t - 0.45) / 0.4))
-        let chipY = chipOffsetY(S: S)
 
         return ZStack {
-            ZStack {
-                slidingCover(art: coverArtB ?? currentCoverArt, side: S, x: xB)
-                slidingCover(art: coverArtA ?? currentCoverArt, side: S, x: xA)
-                if rampCarry > 0.01 {
-                    CoverHaloRing(side: S, angle: angleA, color: Self.rampColor(rate: rateA))
-                        .opacity(rampCarry)
-                        .offset(x: xA)
-                }
-            }
-            .frame(width: W, height: S)
-            .mask { Rectangle().frame(width: W, height: S * 1.5) }
-
-            if chipAlpha > 0.01 {
-                // Cada indicador de BPM fica no centro da parte visível da sua capa
-                if let bpm = bpmA, bpm > 0 {
-                    CoverBPMChip(bpm: bpm, trend: 0, accent: Self.greenLED)
-                        .offset(x: (-W / 2 + xA + S / 2) / 2, y: chipY)
-                        .opacity(chipAlpha)
-                }
-                if let bpm = bpmB, bpm > 0 {
-                    CoverBPMChip(bpm: bpm, trend: 0, accent: Self.amberLED)
-                        .offset(x: (xB - S / 2 + W / 2) / 2, y: chipY)
-                        .opacity(chipAlpha)
-                }
+            slidingCover(art: coverArtB ?? currentCoverArt, side: S, x: xB)
+            slidingCover(art: coverArtA ?? currentCoverArt, side: S, x: xA)
+            if rampCarry > 0.01 {
+                CoverHaloRing(side: S, angle: angleA, color: Self.rampColor(rate: rateA))
+                    .opacity(rampCarry)
+                    .offset(x: xA)
             }
         }
         .frame(width: W, height: S)
+        .mask { Rectangle().frame(width: W, height: S * 1.5) }
     }
 
     // Fim do mix: B vai ao centro e A sai pela esquerda; as capas nunca mudam de tamanho
@@ -352,25 +321,15 @@ struct CoverStageView: View {
         let slide = Self.ease(t / Self.settleSlide)
         let xB = Self.lerp(half, 0, slide)
         let xA = Self.lerp(-half, -(W / 2 + S / 2), slide)          // sai de vez pela esquerda
-        let chipFade = max(0, 1 - Double(Self.ease(t / 0.3)))
 
         return ZStack {
-            ZStack {
-                if slide < 0.99 {
-                    slidingCover(art: coverArtA, side: S, x: xA)
-                }
-                slidingCover(art: coverArtB ?? currentCoverArt, side: S, x: xB)
+            if slide < 0.99 {
+                slidingCover(art: coverArtA, side: S, x: xA)
             }
-            .frame(width: W, height: S)
-            .mask { Rectangle().frame(width: W, height: S * 1.5) }
-
-            if chipFade > 0.01, let bpm = bpmB, bpm > 0 {
-                CoverBPMChip(bpm: bpm, trend: 0, accent: Self.amberLED)
-                    .offset(x: xB / 2, y: chipOffsetY(S: S))
-                    .opacity(chipFade)
-            }
+            slidingCover(art: coverArtB ?? currentCoverArt, side: S, x: xB)
         }
         .frame(width: W, height: S)
+        .mask { Rectangle().frame(width: W, height: S * 1.5) }
     }
 }
 
@@ -381,50 +340,6 @@ enum CoverStageMetrics {
     static let coverCorner: CGFloat = 3
     /// Vão entre as duas capas durante a mixagem.
     static let coverGap: CGFloat = 22
-}
-
-// MARK: - Pílula de BPM sob a capa
-
-/// Pílula compacta com BPM animado em tempo real exibida sob as capas durante a rampa e a transição.
-struct CoverBPMChip: View {
-    let bpm: Double
-    let trend: Int
-    let accent: Color
-    var blinkOpacity: Double = 1.0
-    @Environment(\.appTheme) private var theme
-
-    var body: some View {
-        let formatted = String(format: "%.1f", bpm)
-        let activeBorder = trend != 0
-            ? accent.opacity(0.35 + 0.55 * blinkOpacity)
-            : accent.opacity(0.65)
-        let activeBg = trend != 0 && !theme.isOLED
-            ? Color(white: 0.22).opacity(0.55 * (1.0 - blinkOpacity))
-            : Color.clear
-
-        HStack(spacing: 4) {
-            if trend != 0 {
-                Image(systemName: trend > 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
-                    .font(.system(size: 7.5, weight: .bold))
-                    .foregroundStyle(accent.opacity(0.45 + 0.55 * blinkOpacity))
-            }
-
-            Text("\(formatted) BPM")
-                .font(.system(size: 10.5, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .contentTransition(.numericText(countsDown: trend < 0))
-                .animation(.easeOut(duration: 0.12), value: formatted)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 3.5)
-        .background(theme.isOLED ? Color.black : Color.black.opacity(0.56), in: Capsule(style: .continuous))
-        .background(activeBg, in: Capsule(style: .continuous))
-        .overlay(
-            Capsule(style: .continuous)
-                .strokeBorder(activeBorder, lineWidth: 1.0)
-        )
-    }
 }
 
 // MARK: - Capa (sempre reta)
@@ -537,7 +452,7 @@ private struct CoverStagePreview: View {
         CoverStageView(
             stageMode: mode,
             currentCoverArt: nil, coverArtA: nil, coverArtB: nil,
-            rateA: 1.03, bpmA: 142.4, bpmB: 142.4, liveBPMTrend: 1,
+            rateA: 1.03, liveBPMTrend: 1,
             isPlaying: true,
             onSettlingFinished: {}, onSwipeNext: {}, onSwipePrevious: {}
         )
