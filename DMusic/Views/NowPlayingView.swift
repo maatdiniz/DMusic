@@ -296,9 +296,9 @@ struct NowPlayingView: View {
                         Spacer(minLength: 4)
 
                         if let meta = analysisStore.metadata(for: song.id) {
-                            // O BPM ao lado do nome da faixa é SEMPRE o BPM fixo original da faixa;
-                            // o único BPM que altera ao vivo na mudança de ritmo aparece no Palco / Espectrograma.
-                            TrackMixBadgeView(mix: meta)
+                            // Fora do ajuste de BPM mostra o BPM fixo original da faixa. No ajuste (rampa antes da
+                            // mixagem), mostra o BPM ao vivo → BPM da próxima faixa (ver `TrackMixBadgeView`).
+                            TrackMixBadgeView(mix: meta, shift: bpmShift)
                                 .layoutPriority(1)
                         }
                     }
@@ -458,6 +458,14 @@ struct NowPlayingView: View {
         return song.title
     }
 
+    /// Ajuste de BPM da faixa atual rumo ao BPM da próxima (só na rampa antes da mixagem e quando o BPM muda de fato).
+    private var bpmShift: BPMShift? {
+        guard player.coverStageMode == .ramping,
+              let live = player.liveAnimatedBPM, live > 0,
+              let target = player.stageBPMB, target > 0 else { return nil }
+        return BPMShift(live: live, target: target, trend: player.liveBPMTrend)
+    }
+
     private var sleepLabel: String {
         if player.sleepAtEndOfTrack { return "Fim da faixa" }
         if let end = player.sleepEnd { return end.formatted(date: .omitted, time: .shortened) }
@@ -465,16 +473,81 @@ struct NowPlayingView: View {
     }
 }
 
+/// Ajuste de BPM em andamento na faixa atual: BPM ao vivo, BPM da próxima faixa e tendência (+1 sobe, -1 desce, 0 cravado).
+struct BPMShift: Equatable {
+    let live: Double
+    let target: Double
+    let trend: Int
+}
+
 /// Badge do cabeçalho da faixa que exibe o BPM original fixo e a tonalidade padronizada na paleta suavizada de Camelot.
+/// No ajuste de BPM, o BPM da faixa desliza para a esquerda e entram uma seta e o BPM da próxima faixa, em lugares
+/// fixos. Só têm cor (e a setinha pisca) enquanto o BPM está mudando.
 private struct TrackMixBadgeView: View {
     let mix: TrackMixMetadata
+    var shift: BPMShift? = nil
+
+    private static let upColor = Color(red: 0.72, green: 0.36, blue: 1.0)     // Roxo = aumentando BPM
+    private static let downColor = Color(red: 1.0, green: 0.34, blue: 0.38)   // Coral = reduzindo BPM
 
     var body: some View {
         HStack(spacing: 4) {
-            QualityBadge(text: "\(mix.formattedBPM) BPM")
+            if let shift {
+                let accent: Color? = shift.trend > 0 ? Self.upColor : (shift.trend < 0 ? Self.downColor : nil)
+                LiveBPMBadge(bpm: shift.live, trend: shift.trend, accent: accent)
+                    .transition(.opacity)
+                Group {
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(accent ?? .white.opacity(0.55))
+                    QualityBadge(text: String(format: "%.1f BPM", shift.target), accent: accent)
+                }
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            } else {
+                QualityBadge(text: "\(mix.formattedBPM) BPM")
+                    .transition(.opacity)
+            }
             if !mix.camelot.isEmpty {
                 CamelotBadge(camelot: mix.camelot)
             }
+        }
+        .animation(.spring(duration: 0.45, bounce: 0.12), value: shift != nil)
+        .animation(.easeInOut(duration: 0.3), value: shift?.trend)
+    }
+}
+
+/// BPM ao vivo da faixa atual no ajuste de BPM, no estilo do `QualityBadge`, com a setinha (▲/▼) piscando enquanto muda.
+private struct LiveBPMBadge: View {
+    let bpm: Double
+    let trend: Int
+    let accent: Color?
+    @Environment(\.appTheme) private var theme
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: trend == 0)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let blink = trend != 0 ? 0.45 + 0.55 * (0.5 + 0.5 * sin(t * 7.0)) : 1.0
+            let fg = accent ?? .white.opacity(0.72)
+            HStack(spacing: 3) {
+                if trend != 0 {
+                    Image(systemName: trend > 0 ? "arrowtriangle.up.fill" : "arrowtriangle.down.fill")
+                        .font(.system(size: 7, weight: .bold))
+                        .opacity(blink)
+                }
+                Text(String(format: "%.1f BPM", bpm))
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .foregroundStyle(fg)
+            .background(theme.isOLED ? Color.black : (accent.map { $0.opacity(0.13) } ?? Color.white.opacity(0.10)), in: Capsule())
+            .overlay(
+                Capsule().strokeBorder(
+                    accent.map { $0.opacity(0.25 + 0.55 * blink) } ?? (theme.isOLED ? theme.badgeStroke : .clear),
+                    lineWidth: theme.isOLED || accent != nil ? 0.8 : 0
+                )
+            )
         }
     }
 }

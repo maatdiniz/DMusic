@@ -3,8 +3,8 @@ import SwiftUI
 /// Palco da capa na tela de reprodução. As capas não têm luz na borda (só a opcional do ajuste de BPM).
 ///
 /// - `.idle`: capa normal (com deslizar para trocar de faixa).
-/// - `.ramping` (ajuste de BPM da faixa A): a capa continua inteira e só o indicador de BPM embaixo dela mostra o BPM
-///   subindo ou descendo. A luz correndo pela borda (cor = BPM subindo ou descendo) é opcional (Ajustes → Animações).
+/// - `.ramping` (ajuste de BPM da faixa A): a capa continua inteira; o BPM subindo ou descendo aparece na linha abaixo do
+///   título da faixa. A luz correndo pela borda (cor = BPM subindo ou descendo) é opcional (Ajustes → Animações).
 /// - `.mixing` (as duas faixas tocando): o palco vai de borda a borda da tela (sem o recuo lateral); a capa de A desliza
 ///   para a esquerda e a de B entra pela direita, cada uma mostrando cerca de metade, no tamanho normal e com um vão
 ///   entre elas.
@@ -283,23 +283,15 @@ struct CoverStageView: View {
     }
 
     // Ajuste de BPM: capa intacta; a luz corre pela borda só enquanto o BPM está mudando (se ligada nos Ajustes).
-    // Sem ela, o indicador de BPM embaixo da capa muda sem piscar.
+    // O BPM ao vivo fica na linha abaixo do título da faixa, não embaixo da capa.
     private func rampingStage(S: CGFloat, t: Double, date: Date, angleA: Double) -> some View {
         let sinceChange = date.timeIntervalSince(haloChangedAt)
         let level = !bpmLight ? 0 : haloOn ? Double(Self.ease(sinceChange / 0.4)) : 1 - Double(Self.ease(sinceChange / 0.5))
-        let accent = Self.rampColor(rate: rateA)
-        let blink = bpmLight ? 0.45 + 0.55 * (0.5 + 0.5 * sin(t * 7.0)) : 1.0
-        let chipAlpha = Double(Self.ease(t / 0.45))
         return ZStack {
             CoverFaceView(coverArt: coverArtA ?? currentCoverArt, side: S)
             if level > 0.01 {
-                CoverHaloRing(side: S, angle: angleA, color: accent)
+                CoverHaloRing(side: S, angle: angleA, color: Self.rampColor(rate: rateA))
                     .opacity(level)
-            }
-            if let bpm = bpmA, bpm > 0 {
-                CoverBPMChip(bpm: bpm, trend: liveBPMTrend, accent: accent, blinkOpacity: liveBPMTrend != 0 ? blink : 1.0)
-                    .offset(y: chipOffsetY(S: S))
-                    .opacity(chipAlpha)
             }
         }
         .frame(width: S, height: S)
