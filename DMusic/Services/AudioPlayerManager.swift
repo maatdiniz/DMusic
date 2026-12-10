@@ -241,9 +241,13 @@ final class AudioPlayerManager {
         }
         let curId = currentSong?.id
         let bpmA = curId.flatMap { analysisStore?.metadata(for: $0)?.effectiveBPM } ?? 0
+        // Fora do Modo DJ, `currentTime` só anda 4 vezes por segundo (observador do AVQueuePlayer): o espectrograma
+        // rolava aos saltos. Aqui a posição é lida do player a cada quadro.
+        let playerTime = gaplessPlayer.currentTime().seconds
+        let liveTime = (!isScrubbing && playerTime.isFinite) ? playerTime : currentTime
         return AutomixAudioEngine.LiveDeckSnapshot(
             songIdA: curId,
-            timeA: currentTime,
+            timeA: liveTime,
             durationA: duration,
             rateA: 1.0,
             nominalBPMA: bpmA,
