@@ -459,10 +459,13 @@ struct NowPlayingView: View {
     }
 
     /// Ajuste de BPM da faixa atual rumo ao BPM da próxima (só na rampa antes da mixagem e quando o BPM muda de fato).
+    /// O destino é o BPM exato em que a rampa termina (BPM de A × pitch final), o mesmo valor ao vivo ao fim do ajuste.
     private var bpmShift: BPMShift? {
         guard player.coverStageMode == .ramping,
-              let live = player.liveAnimatedBPM, live > 0,
-              let target = player.stageBPMB, target > 0 else { return nil }
+              let live = player.liveAnimatedBPM, live > 0 else { return nil }
+        let planTarget = player.activeTransitionPlan.map { $0.trackA.bpm * Double($0.sync.targetRateA) } ?? 0
+        let target = planTarget > 0 ? planTarget : (player.stageBPMB ?? 0)
+        guard target > 0 else { return nil }
         return BPMShift(live: live, target: target, trend: player.liveBPMTrend)
     }
 
@@ -482,7 +485,9 @@ struct BPMShift: Equatable {
 
 /// Badge do cabeçalho da faixa que exibe o BPM original fixo e a tonalidade padronizada na paleta suavizada de Camelot.
 /// No ajuste de BPM, o BPM da faixa desliza para a esquerda e entram uma seta e o BPM da próxima faixa, em lugares
-/// fixos. Só têm cor (e a setinha pisca) enquanto o BPM está mudando.
+/// fixos. Enquanto o BPM muda, o da esquerda mostra o valor ao vivo, colorido e com a setinha piscando. Ao chegar no
+/// BPM do ajuste, o da esquerda volta ao BPM original da faixa, em branco, e o da direita (o BPM em que a faixa está
+/// tocando agora) fica com a cor da direção do ajuste, sem piscar.
 private struct TrackMixBadgeView: View {
     let mix: TrackMixMetadata
     var shift: BPMShift? = nil
@@ -493,14 +498,21 @@ private struct TrackMixBadgeView: View {
     var body: some View {
         HStack(spacing: 4) {
             if let shift {
-                let accent: Color? = shift.trend > 0 ? Self.upColor : (shift.trend < 0 ? Self.downColor : nil)
-                LiveBPMBadge(bpm: shift.live, trend: shift.trend, accent: accent)
-                    .transition(.opacity)
+                // Direção do ajuste: pela tendência ao vivo e, já cravado, pelo destino comparado ao BPM original
+                let rising = shift.trend != 0 ? shift.trend > 0 : shift.target >= mix.effectiveBPM
+                let direction = rising ? Self.upColor : Self.downColor
+                let adjusting = shift.trend != 0
+                LiveBPMBadge(
+                    text: adjusting ? String(format: "%.1f BPM", shift.live) : "\(mix.formattedBPM) BPM",
+                    trend: shift.trend,
+                    accent: adjusting ? direction : nil
+                )
+                .transition(.opacity)
                 Group {
                     Image(systemName: "arrow.right")
                         .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(accent ?? .white.opacity(0.55))
-                    QualityBadge(text: String(format: "%.1f BPM", shift.target), accent: accent)
+                        .foregroundStyle(direction)
+                    QualityBadge(text: String(format: "%.1f BPM", shift.target), accent: direction)
                 }
                 .transition(.move(edge: .trailing).combined(with: .opacity))
             } else {
@@ -518,7 +530,7 @@ private struct TrackMixBadgeView: View {
 
 /// BPM ao vivo da faixa atual no ajuste de BPM, no estilo do `QualityBadge`, com a setinha (▲/▼) piscando enquanto muda.
 private struct LiveBPMBadge: View {
-    let bpm: Double
+    let text: String
     let trend: Int
     let accent: Color?
     @Environment(\.appTheme) private var theme
@@ -534,7 +546,7 @@ private struct LiveBPMBadge: View {
                         .font(.system(size: 7, weight: .bold))
                         .opacity(blink)
                 }
-                Text(String(format: "%.1f BPM", bpm))
+                Text(text)
                     .font(.system(size: 10, weight: .bold, design: .rounded))
                     .monospacedDigit()
             }
