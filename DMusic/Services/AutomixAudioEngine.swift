@@ -368,6 +368,9 @@ final class AutomixAudioEngine {
     private var lastloggedPLLTime: Double = 0
     private(set) var livePhaseErrorMs: Double = 0
     private(set) var isPLLCorrecting: Bool = false
+    /// Velocidade da Faixa A no instante em que B entra (fim da rampa de BPM). O ajuste fino de fase na mixagem é feito
+    /// em A, em torno deste valor; B fica sempre na própria velocidade do plano.
+    private var mixBaseRateA: Float = 1.0
     private var configObserver: NSObjectProtocol?
     private(set) var isPlaying = false
     var isEngineRunning: Bool { engine.isRunning }
@@ -1500,6 +1503,7 @@ final class AutomixAudioEngine {
         // 2b. No exato instante em que o silêncio termina e o Beat 1 da Faixa B entra: atualiza UI e fase
         if hasTriggeredPlayAtFuture && !hasStartedIncoming && t >= safeMixStart - 0.008 {
             hasStartedIncoming = true
+            mixBaseRateA = activeDeck.timePitch.rate
             onTransitionStarted?(nextId)
             reportPhase(.mixing, plan: plan)
             if isBeatmatch && plan.trackB.bpm > 0 {
@@ -1525,7 +1529,8 @@ final class AutomixAudioEngine {
                 let tB = incomingLastKnownTime
                 let entryB = incomingDeck.segmentStartSec
                 let baseRateB = Double(max(plan.sync.initialRateB ?? 1.0, 0.5))
-                let wallBeatSecB = beatSecB / baseRateB
+                let baseRateA = Double(max(mixBaseRateA, 0.5))
+                let wallBeatSecA = beatSecA / baseRateA
 
                 // Erro de fase pela grade: posição sample-accurate de cada deck no próprio arquivo, convertida em
                 // batidas com o BPM exato do servidor (grade constante). Não há re-detecção no áudio: o detector de
@@ -1534,25 +1539,28 @@ final class AutomixAudioEngine {
                 let beatsElapsedB = (tB - entryB) / beatSecB
                 let rawBeatErr = beatsElapsedA - beatsElapsedB
                 let gridBeatErr = rawBeatErr - round(rawBeatErr)
-                let gridErrWallSec = gridBeatErr * wallBeatSecB
+                let gridErrWallSec = gridBeatErr * wallBeatSecA
 
                 // Nos primeiros 380 ms o playerTime do CoreAudio ainda está saindo do preroll: espera estabilizar.
                 if t - safeMixStart >= 0.38 {
                     livePhaseErrorMs = gridErrWallSec * 1000.0
 
-                    // Servo proporcional suave (pitch-bend de até ±3.2% no Deck B)
+                    // Servo proporcional suave (pitch-bend de até ±3.2%) na Faixa A, como todo ajuste de andamento:
+                    // A adiantada (erro > 0) desacelera, A atrasada acelera. B fica na velocidade do plano.
                     let kp = 0.25
                     let nudge = min(max(gridBeatErr * kp, -0.032), 0.032)
-                    let correctedRateB = Float(min(max(baseRateB * (1.0 + nudge), 0.88), 1.12))
-                    incomingDeck.timePitch.rate = correctedRateB
+                    let correctedRateA = Float(min(max(baseRateA * (1.0 - nudge), 0.88), 1.12))
+                    activeDeck.timePitch.rate = correctedRateA
+                    incomingDeck.timePitch.rate = Float(baseRateB)
                     isPLLCorrecting = abs(livePhaseErrorMs) >= 3.0
 
                     if abs(livePhaseErrorMs) >= 5.0 && (t - lastloggedPLLTime) >= 1.2 {
                         lastloggedPLLTime = t
-                        print(String(format: "[AUTO-SYNC PLL] Corrigindo fase pela grade: erro=%+.1fms → RateB=%.4fx (base %.4fx)",
-                                     livePhaseErrorMs, correctedRateB, baseRateB))
+                        print(String(format: "[AUTO-SYNC PLL] Corrigindo fase pela grade: erro=%+.1fms → RateA=%.4fx (base %.4fx)",
+                                     livePhaseErrorMs, correctedRateA, baseRateA))
                     }
                 } else {
+                    activeDeck.timePitch.rate = Float(baseRateA)
                     incomingDeck.timePitch.rate = Float(baseRateB)
                     livePhaseErrorMs = 0
                     isPLLCorrecting = false
@@ -1569,7 +1577,8 @@ final class AutomixAudioEngine {
         if hasStartedIncoming && (t >= safeMixEnd || t >= dur - 0.1) {
             let outgoing = activeDeck
             let incoming = incomingDeck
-            // Restaura a taxa base nominal da Faixa B (sem o micro pitch-bend do PLL) antes da rampa de retorno a 1.0x
+            // Taxa base nominal da Faixa B (o ajuste fino de fase é feito em A, então B já está nela) antes da rampa de
+            // retorno a 1.0x
             let targetBaseRateB = isBeatmatch ? (plan.sync.initialRateB ?? 1.0) : incoming.timePitch.rate
             incoming.timePitch.rate = targetBaseRateB
             let currentRateB = targetBaseRateB
