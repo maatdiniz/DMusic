@@ -16,6 +16,7 @@ struct DMusicApp: App {
     @State private var favorites = AppServices.shared.favorites
     @State private var analysisStore = AppServices.shared.analysisStore
     @State private var transitionAudit = AppServices.shared.transitionAudit
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -32,6 +33,10 @@ struct DMusicApp: App {
                 .environment(transitionAudit)
                 .environment(\.appTheme, cacheSettings.appearance.theme)
                 .tint(Color(red: 0.04, green: 0.52, blue: 1.0))
+                // Resumo de armazenamento do painel do DMusic no app Ajustes do iOS
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    if phase != .inactive { SystemSettingsSummary.refresh(downloads: downloads, recents: recents) }
+                }
         }
     }
 }

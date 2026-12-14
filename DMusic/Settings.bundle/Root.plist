@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>StringsTable</key>
+	<string>Root</string>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>Músicas baixadas</string>
+			<key>FooterText</key>
+			<string>Baixadas manualmente para ouvir sem internet. A lista de músicas fica na Biblioteca do app. Atualizado sempre que o DMusic vai para o segundo plano.</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>Faixas</string>
+			<key>Key</key>
+			<string>system_settings_downloads_count</string>
+			<key>DefaultValue</key>
+			<string>—</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>Espaço usado</string>
+			<key>Key</key>
+			<string>system_settings_downloads_size</string>
+			<key>DefaultValue</key>
+			<string>—</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>Última baixada</string>
+			<key>Key</key>
+			<string>system_settings_downloads_last</string>
+			<key>DefaultValue</key>
+			<string>—</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>Cache</string>
+			<key>FooterText</key>
+			<string>Músicas ouvidas recentemente e capas guardadas no aparelho. Para limpar, use os Ajustes dentro do DMusic.</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>Músicas recentes</string>
+			<key>Key</key>
+			<string>system_settings_recents_count</string>
+			<key>DefaultValue</key>
+			<string>—</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>Espaço das recentes</string>
+			<key>Key</key>
+			<string>system_settings_recents_size</string>
+			<key>DefaultValue</key>
+			<string>—</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>Capas</string>
+			<key>Key</key>
+			<string>system_settings_covers_size</string>
+			<key>DefaultValue</key>
+			<string>—</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>Sobre</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>Versão</string>
+			<key>Key</key>
+			<string>system_settings_version</string>
+			<key>DefaultValue</key>
+			<string>—</string>
+		</dict>
+	</array>
+</dict>
+</plist>
