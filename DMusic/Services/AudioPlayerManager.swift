@@ -859,7 +859,8 @@ final class AudioPlayerManager {
             var smartTail: [Song]?
             var report: SmartShuffleRunLog?
             if let metadata {
-                let result = await Task.detached(priority: .userInitiated) {
+                // Prioridade baixa: a música continua tocando enquanto a fila é montada e o áudio vem primeiro
+                let result = await Task.detached(priority: .utility) {
                     Self.smartOrder(songs: [anchor] + remaining, metadata: metadata, anchor: anchor, focus: gf)
                 }.value
                 smartTail = Array(result.queue.dropFirst())
@@ -1406,14 +1407,19 @@ final class AudioPlayerManager {
         guard let song = currentSong else { return }
         if !usingEngineMode {
             if let fileA = openEngineFile(for: song.id) {
-                let posSec = currentTime
+                // Troca sem silêncio: o motor já está ligado, começa na posição exata do player neste instante e só
+                // então o player simples para (antes ele parava primeiro e o motor partia de uma posição de até
+                // 0,25 s atrás, com um buraco audível no meio).
                 let wasPlaying = isPlaying
+                automixEngine.warmUp()
+                let playerTime = gaplessPlayer.currentTime().seconds
+                let posSec = playerTime.isFinite ? playerTime : currentTime
+                usingEngineMode = true
+                automixEngine.startPlaying(file: fileA, songId: song.id, startAtSec: posSec, autoplay: wasPlaying)
                 gaplessPlayer.pause()
                 gaplessPlayer.removeAllItems()
                 activeItem = nil
                 preloadedIndex = nil
-                usingEngineMode = true
-                automixEngine.startPlaying(file: fileA, songId: song.id, startAtSec: posSec, autoplay: wasPlaying)
                 if let nextSong = nextSongInQueue {
                     automixPrepareTask?.cancel()
                     automixPrepareTask = Task {

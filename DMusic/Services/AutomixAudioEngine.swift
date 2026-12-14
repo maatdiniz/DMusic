@@ -13,7 +13,8 @@ nonisolated private final class DeckPCMStreamer: @unchecked Sendable {
     static let renderFormat = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
     private static let chunkSeconds: Double = 2.0
 
-    private let queue = DispatchQueue(label: "com.dmusic.automix.streamer", qos: .userInitiated)
+    /// Prioridade máxima: abastecer o áudio nunca pode esperar trabalho de fundo (montagem da fila, análises…).
+    private let queue = DispatchQueue(label: "com.dmusic.automix.streamer", qos: .userInteractive)
     private let lock = NSLock()
     private var cancelled = false
 
@@ -636,6 +637,9 @@ final class AutomixAudioEngine {
             try? engine.start()
         }
     }
+
+    /// Liga o motor antes de precisar dele (troca do player simples para o motor sem silêncio no meio).
+    func warmUp() { ensureRunning() }
 
     /// Para o deck e o deixa ocioso: o TimePitch (algoritmo de esticamento, caro) fica em bypass enquanto só processaria
     /// silêncio. Quem for tocar neste deck precisa chamar `activate(_:)` antes (nunca no meio do áudio: o bypass
