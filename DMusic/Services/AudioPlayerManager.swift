@@ -816,26 +816,46 @@ final class AudioPlayerManager {
         let priorityIds = Set(prioritySongs.map(\.id))
 
         let poolSource = originalQueue.count >= queue.count ? originalQueue : queue
-        var seen: Set<String> = [current.id]
-        seen.formUnion(priorityIds)
-        var remaining = poolSource.filter { seen.insert($0.id).inserted }
-        if focus == .strictGenre {
-            remaining = filterForStrictGenre(remaining, families: activeGenreFocus.anchorFamilies, keeping: nil)
+        let excluded: Set<String> = priorityIds.union([current.id])
+        // Filtros do foco escolhido (só gênero / só energia) sobre o pool
+        func focused(_ songs: [Song]) -> [Song] {
+            var out = songs
+            if focus == .strictGenre {
+                out = filterForStrictGenre(out, families: activeGenreFocus.anchorFamilies, keeping: nil)
+            }
+            if focus == .strictEnergy, let e = activeGenreFocus.anchorEnergy {
+                out = filterForStrictEnergy(out, around: e, keeping: nil)
+            }
+            return out
         }
-        if focus == .strictEnergy, let e = activeGenreFocus.anchorEnergy {
-            remaining = filterForStrictEnergy(remaining, around: e, keeping: nil)
-        }
-        guard !remaining.isEmpty else {
+        var seen = excluded
+        let queuePool = focused(poolSource.filter { seen.insert($0.id).inserted })
+        // Fila pequena (ex.: uma música tocada sozinha fora do Modo DJ): o pool vem da biblioteca inteira
+        let needsLibrary = queuePool.count < GenreLibrary.minimumPool && client != nil
+        guard !queuePool.isEmpty || needsLibrary else {
             syncMetadataAndRefreshShuffleIfNeeded(source: playbackSource, originalCount: originalQueue.count)
             return
         }
 
         let anchor = prioritySongs.last ?? current
-        let metadata = analysisStore?.items
         let gf = activeGenreFocus
-        let token = beginBusy("Reorganizando a fila do Mix DJ")
+        let token = beginBusy(needsLibrary ? "Buscando a biblioteca completa" : "Reorganizando a fila do Mix DJ")
         reorderTask?.cancel()
         reorderTask = Task { [weak self] in
+            guard let self else { return }
+            var remaining = queuePool
+            if needsLibrary {
+                async let syncTask: Void = { await self.analysisStore?.syncFromServerIfStale(mixClient: self.mixClient) }()
+                let library = await self.fetchLibrarySongs()
+                _ = await syncTask
+                var seenLib = excluded.union(queuePool.map(\.id))
+                remaining = queuePool + focused(library.filter { seenLib.insert($0.id).inserted })
+            }
+            guard !Task.isCancelled, !remaining.isEmpty else {
+                self.endBusy(token)
+                return
+            }
+            let metadata = self.analysisStore?.items
             var smartTail: [Song]?
             var report: SmartShuffleRunLog?
             if let metadata {
@@ -845,7 +865,6 @@ final class AudioPlayerManager {
                 smartTail = Array(result.queue.dropFirst())
                 report = result.report
             }
-            guard let self else { return }
             self.endBusy(token)
             guard !Task.isCancelled, self.currentSong?.id == current.id else { return }
             self.queue = [current] + prioritySongs + (smartTail ?? remaining.shuffled())
@@ -1125,18 +1144,9 @@ final class AudioPlayerManager {
         play(songs: pool, startAt: idx, source: .djMix(seedTitle: song.title))
     }
 
-    /// Inicia um Mix DJ (Automix + Smart Shuffle) a partir de `song` usando TODAS as músicas da biblioteca do servidor.
-    func startFullLibraryDJMix(startingWith song: Song, focus: SmartShuffler.MixFocus = .variety, families: Set<GenreFamily>? = nil) async {
-        guard let client else {
-            startDJMix(startingWith: song, in: [song], source: .djMix(seedTitle: song.title), focus: focus, families: families)
-            return
-        }
-        let token = beginBusy("Buscando a biblioteca completa")
-        defer { endBusy(token) }
-        async let syncTask: Void = {
-            await self.analysisStore?.syncFromServerIfStale(mixClient: self.mixClient)
-        }()
-
+    /// Todas as músicas da biblioteca do servidor (páginas de 500, até 20 mil faixas).
+    private func fetchLibrarySongs() async -> [Song] {
+        guard let client else { return [] }
         var allSongs: [Song] = []
         var knownIds: Set<String> = []
         var offset = 0
@@ -1148,6 +1158,23 @@ final class AudioPlayerManager {
             if page.count < 500 { break }
             offset += page.count
         }
+        return allSongs
+    }
+
+    /// Inicia um Mix DJ (Automix + Smart Shuffle) a partir de `song` usando TODAS as músicas da biblioteca do servidor.
+    func startFullLibraryDJMix(startingWith song: Song, focus: SmartShuffler.MixFocus = .variety, families: Set<GenreFamily>? = nil) async {
+        guard client != nil else {
+            startDJMix(startingWith: song, in: [song], source: .djMix(seedTitle: song.title), focus: focus, families: families)
+            return
+        }
+        let token = beginBusy("Buscando a biblioteca completa")
+        defer { endBusy(token) }
+        async let syncTask: Void = {
+            await self.analysisStore?.syncFromServerIfStale(mixClient: self.mixClient)
+        }()
+
+        var allSongs = await fetchLibrarySongs()
+        let knownIds = Set(allSongs.map(\.id))
         _ = await syncTask
 
         if allSongs.isEmpty {
