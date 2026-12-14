@@ -89,7 +89,6 @@ struct HomeView: View {
                     .padding(.horizontal, 16)
                 }
             }
-            .overlay { if startingGenre { ProgressView().controlSize(.large) } }
         }
     }
 

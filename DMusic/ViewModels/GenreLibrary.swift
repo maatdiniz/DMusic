@@ -100,7 +100,8 @@ final class GenreLibrary {
     /// Monta o pool (ampliando com vizinhas se for pequeno) e toca. Devolve um aviso quando ampliou ou não achou nada.
     func startMix(title: String, family: GenreFamily, sub: String? = nil, automix: Bool,
                   client: SubsonicClient, player: AudioPlayerManager) async -> String? {
-        if !loaded { await load(client: client) }
+        // Primeira vez: baixa a biblioteca inteira, com o indicador de espera padrão do app (reticências)
+        if !loaded { await player.withBusy("Buscando a biblioteca completa") { await load(client: client) } }
         let result = pool(family: family, sub: sub)
         guard !result.songs.isEmpty else { return "Nenhuma música encontrada em \(title)." }
         player.playGenreMix(title: title, songs: result.songs, automix: automix)

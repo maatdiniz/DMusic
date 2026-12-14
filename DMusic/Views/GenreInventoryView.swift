@@ -99,7 +99,6 @@ struct GenreInventoryView: View {
         .themedListSurface(theme)
         .flatNavigationBar(only?.rawValue ?? "Gêneros")
         .playerBottomSpace()
-        .overlay { if starting { ProgressView().controlSize(.large) } }
         .task { if let c = auth.client { await library.load(client: c) } }
         .alert("Pool ampliado", isPresented: Binding(get: { notice != nil }, set: { if !$0 { notice = nil } })) {
             Button("OK", role: .cancel) {}
