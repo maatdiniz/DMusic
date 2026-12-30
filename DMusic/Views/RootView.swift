@@ -33,23 +33,43 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
-                Task {
-                    await scrobbler.flush()
-                    await favorites.load()
-                    await analysisStore.syncFromServerIfStale(mixClient: player.mixClient)
+                downloads.reconcileWithDisk()
+                recents.reconcileWithDisk()
+                SystemSettingsSummary.refresh(downloads: downloads, recents: recents, offlineMode: cacheSettings.offlineMode)
+                if !cacheSettings.offlineMode {
+                    Task {
+                        await scrobbler.flush()
+                        await favorites.load()
+                        await analysisStore.syncFromServerIfStale(mixClient: player.mixClient)
+                    }
                 }
             }
             if phase == .background { player.saveState(blocking: true) }
         }
+        .onChange(of: cacheSettings.offlineMode) { _, offline in
+            SystemSettingsSummary.refresh(downloads: downloads, recents: recents, offlineMode: offline)
+            if !offline {
+                Task {
+                    await scrobbler.flush()
+                    await favorites.load()
+                    if let client = auth.client {
+                        await home.loadIfNeeded(client: client)
+                    }
+                    await analysisStore.syncFromServerIfStale(mixClient: player.mixClient)
+                }
+            }
+        }
         .task {
             AppServices.shared.syncClient()
+            downloads.reconcileWithDisk()
+            recents.reconcileWithDisk()
             guard showSplash else { return }
 
             async let minimumSplashDuration: Void = {
                 try? await Task.sleep(for: .milliseconds(550))
             }()
 
-            if let client = auth.client {
+            if let client = auth.client, !cacheSettings.isOfflineActive {
                 await withTaskGroup(of: Void.self) { group in
                     group.addTask {
                         await home.loadIfNeeded(client: client)

@@ -33,7 +33,8 @@ actor ImageCache {
             memBox.cache.setObject(img, forKey: key)
             return img
         }
-        guard let client, let url = client.coverArtURL(id: id, size: size),
+        guard !CacheSettings.isManualOfflineEnabled,
+              let client, let url = client.coverArtURL(id: id, size: size),
               let (data, resp) = try? await URLSession.shared.data(from: url),
               (resp as? HTTPURLResponse)?.statusCode == 200,
               let img = UIImage(data: data) else { return nil }

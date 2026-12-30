@@ -148,7 +148,7 @@ final class ScrobbleManager {
     func nowPlaying(_ song: Song, albumFallbackArtist: String? = nil) {
         let cleaned = cleanedTags(for: song, albumFallbackArtist: albumFallbackArtist)
         lastPrepared = cleaned
-        guard isOnline, let lf = lastFMClient(), !cleaned.artist.isEmpty, !cleaned.title.isEmpty else { return }
+        guard isOnline, !CacheSettings.isManualOfflineEnabled, let lf = lastFMClient(), !cleaned.artist.isEmpty, !cleaned.title.isEmpty else { return }
         let t = LastFMClient.Track(
             artist: cleaned.artist, title: cleaned.title, album: cleaned.album,
             albumArtist: cleaned.albumArtist, trackNumber: cleaned.trackNumber,
@@ -160,7 +160,7 @@ final class ScrobbleManager {
     // MARK: Envio
 
     func flush() async {
-        guard !isFlushing, isOnline, !pending.isEmpty else { return }
+        guard !isFlushing, isOnline, !CacheSettings.isManualOfflineEnabled, !pending.isEmpty else { return }
         isFlushing = true
         defer { isFlushing = false; pending.removeAll { !$0.navidrome && !$0.lastfm }; save() }
 

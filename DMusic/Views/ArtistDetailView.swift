@@ -5,12 +5,22 @@ struct ArtistDetailView: View {
     let name: String
     @Environment(AuthViewModel.self) private var auth
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(RecentSongsCache.self) private var recents
+    @Environment(CacheSettings.self) private var settings
     @Environment(\.appTheme) private var theme
     @State private var albums: [Album] = []
     @State private var songs: [Song] = []
     @State private var coverArt: String?
     @State private var loading = true
     private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+
+    private var isOffline: Bool { settings.isOfflineActive }
+    private var playableSongs: [Song] {
+        isOffline
+            ? songs.filter { OfflineLibrary.isLocallyAvailable($0.id, downloads: downloads, recents: recents) }
+            : songs
+    }
 
     private var artistSource: PlaybackSource {
         .artist(Artist(id: artistId, name: name, coverArt: coverArt))
@@ -89,13 +99,38 @@ struct ArtistDetailView: View {
         .playerBottomSpace()
         .onAppear { player.visibleDetailId = "artist:\(name.lowercased())" }
         .onDisappear { if player.visibleDetailId == "artist:\(name.lowercased())" { player.visibleDetailId = nil } }
-        .task(id: "\(artistId)-\(name)") {
-            guard let c = auth.client else { loading = false; return }
+        .task(id: "\(artistId)-\(name)-\(isOffline)") {
+            let offline = OfflineLibrary.artistDiscography(
+                artistId: artistId,
+                name: name,
+                downloads: downloads,
+                recents: recents
+            )
+            if isOffline {
+                albums = offline.albums
+                songs = offline.songs
+                coverArt = offline.coverArt
+                loading = false
+                return
+            }
+            guard let c = auth.client else {
+                albums = offline.albums
+                songs = offline.songs
+                coverArt = offline.coverArt
+                loading = false
+                return
+            }
             loading = true
             let disc = await c.artistDiscography(artistId: artistId, name: name)
-            albums = disc.albums
-            songs = disc.songs
-            coverArt = disc.coverArt
+            if disc.albums.isEmpty && disc.songs.isEmpty && (!offline.albums.isEmpty || !offline.songs.isEmpty) {
+                albums = offline.albums
+                songs = offline.songs
+                coverArt = offline.coverArt
+            } else {
+                albums = disc.albums
+                songs = disc.songs
+                coverArt = disc.coverArt
+            }
             loading = false
         }
     }
@@ -119,10 +154,10 @@ struct ArtistDetailView: View {
             }
             .padding(.horizontal, 16)
 
-            if !songs.isEmpty {
+            if !playableSongs.isEmpty {
                 HStack(spacing: 10) {
                     Button {
-                        player.playAll(songs, source: artistSource)
+                        player.playAll(playableSongs, source: artistSource)
                     } label: {
                         Label("Tocar Tudo", systemImage: "play.fill")
                             .font(.subheadline.weight(.semibold))
@@ -131,7 +166,7 @@ struct ArtistDetailView: View {
                             .foregroundStyle(.white)
                     }
                     Button {
-                        player.playAll(songs, shuffled: true, source: artistSource)
+                        player.playAll(playableSongs, shuffled: true, source: artistSource)
                     } label: {
                         Label("Aleatório", systemImage: "shuffle")
                             .font(.subheadline.weight(.semibold))

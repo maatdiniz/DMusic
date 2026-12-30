@@ -6,12 +6,20 @@ struct AlbumDetailView: View {
     @Environment(AuthViewModel.self) private var auth
     @Environment(AudioPlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
+    @Environment(RecentSongsCache.self) private var recents
+    @Environment(CacheSettings.self) private var settings
     @Environment(\.appTheme) private var theme
     @State private var album: Album?
     @State private var error: String?
 
     private var current: Album { album ?? fallback }
-    private var songs: [Song] { album?.song ?? [] }
+    private var songs: [Song] { album?.song ?? fallback.song ?? [] }
+    private var isOffline: Bool { settings.isOfflineActive }
+    private var playableSongs: [Song] {
+        isOffline
+            ? songs.filter { OfflineLibrary.isLocallyAvailable($0.id, downloads: downloads, recents: recents) }
+            : songs
+    }
     private var allDownloaded: Bool { !songs.isEmpty && songs.allSatisfy { downloads.isDownloaded($0.id) } }
     private var anyDownloading: Bool { songs.contains { downloads.isDownloading($0.id) } }
 
@@ -98,18 +106,20 @@ struct AlbumDetailView: View {
                 .padding(.top, 8)
 
                 HStack(spacing: 10) {
-                    Button { player.playAll(songs, source: .album(current)) } label: {
+                    Button { player.playAll(playableSongs, source: .album(current)) } label: {
                         Label("Tocar Tudo", systemImage: "play.fill")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity).frame(height: 42)
                             .background(Color.accentColor, in: Capsule()).foregroundStyle(.white)
                     }
-                    Button { player.playAll(songs, shuffled: true, source: .album(current)) } label: {
+                    .disabled(playableSongs.isEmpty)
+                    Button { player.playAll(playableSongs, shuffled: true, source: .album(current)) } label: {
                         Label("Aleatório", systemImage: "shuffle")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity).frame(height: 42)
                             .themedCapsuleControl(theme)
                     }
+                    .disabled(playableSongs.isEmpty)
                     Button {
                         if allDownloaded { downloads.remove(songs) } else { Task { await downloads.download(songs) } }
                     } label: {
@@ -121,8 +131,9 @@ struct AlbumDetailView: View {
                         .frame(width: 46, height: 42)
                         .themedCapsuleControl(theme)
                     }
+                    .disabled(songs.isEmpty || (isOffline && !allDownloaded))
                 }
-                .buttonStyle(.plain).disabled(songs.isEmpty).padding(.horizontal, 16)
+                .buttonStyle(.plain).padding(.horizontal, 16)
 
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
 
@@ -163,9 +174,47 @@ struct AlbumDetailView: View {
         .playerBottomSpace()
         .onAppear { player.visibleDetailId = "album:\(albumId)" }
         .onDisappear { if player.visibleDetailId == "album:\(albumId)" { player.visibleDetailId = nil } }
-        .task {
-            guard let c = auth.client else { return }
-            do { album = try await c.album(id: albumId) } catch { self.error = error.localizedDescription }
+        .task(id: "\(albumId)-\(isOffline)") {
+            let offline = OfflineLibrary.albumSongs(
+                albumId: albumId,
+                fallbackName: fallback.displayName,
+                downloads: downloads,
+                recents: recents
+            )
+            if isOffline {
+                if let existing = fallback.song, !existing.isEmpty {
+                    var merged = fallback
+                    merged.song = existing
+                    album = merged
+                } else {
+                    var merged = fallback
+                    merged.song = offline
+                    album = merged
+                }
+                error = nil
+                return
+            }
+            guard let c = auth.client else {
+                if !offline.isEmpty {
+                    var merged = fallback
+                    merged.song = offline
+                    album = merged
+                }
+                return
+            }
+            do {
+                album = try await c.album(id: albumId)
+                error = nil
+            } catch {
+                if !offline.isEmpty {
+                    var merged = fallback
+                    merged.song = offline
+                    album = merged
+                    self.error = nil
+                } else {
+                    self.error = error.localizedDescription
+                }
+            }
         }
     }
 }

@@ -10,9 +10,27 @@
 			<key>Type</key>
 			<string>PSGroupSpecifier</string>
 			<key>Title</key>
+			<string>Modo Offline</string>
+			<key>FooterText</key>
+			<string>Ative o Modo Offline dentro do DMusic para tocar apenas músicas salvas no aparelho. Os arquivos locais aparecem individualmente em Ajustes → Geral → Armazenamento do iPhone → DMusic e no app Arquivos.</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>Estado</string>
+			<key>Key</key>
+			<string>system_settings_offline_mode</string>
+			<key>DefaultValue</key>
+			<string>Desativado</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
 			<string>Músicas baixadas</string>
 			<key>FooterText</key>
-			<string>Baixadas manualmente para ouvir sem internet. A lista de músicas fica na Biblioteca do app. Atualizado sempre que o DMusic vai para o segundo plano.</string>
+			<string>Salvas em Documentos/Músicas Baixadas para ouvir sem internet. Atualizado ao abrir ou ir para o segundo plano.</string>
 		</dict>
 		<dict>
 			<key>Type</key>
@@ -50,7 +68,7 @@
 			<key>Title</key>
 			<string>Cache</string>
 			<key>FooterText</key>
-			<string>Músicas ouvidas recentemente e capas guardadas no aparelho. Para limpar, use os Ajustes dentro do DMusic.</string>
+			<string>Músicas ouvidas recentemente (Documentos/Cache de Músicas) e capas guardadas no aparelho.</string>
 		</dict>
 		<dict>
 			<key>Type</key>

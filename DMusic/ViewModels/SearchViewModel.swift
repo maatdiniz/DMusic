@@ -54,4 +54,15 @@ final class SearchViewModel {
             errorMessage = error.localizedDescription
         }
     }
+
+    func searchOffline(query rawQuery: String, downloads: DownloadManager, recents: RecentSongsCache) {
+        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { artists = []; albums = []; songs = []; errorMessage = nil; return }
+        isLoading = false
+        errorMessage = nil
+        let result = OfflineLibrary.search(q, downloads: downloads, recents: recents)
+        artists = result.artists
+        albums = result.albums
+        songs = result.songs
+    }
 }

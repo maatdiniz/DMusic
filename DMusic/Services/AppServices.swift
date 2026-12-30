@@ -34,6 +34,7 @@ final class AppServices {
         player.client = auth.client
         player.downloads = downloads
         downloads.client = auth.client
+        downloads.settings = cacheSettings
         recents.client = auth.client
         recents.settings = cacheSettings
         player.recents = recents

@@ -69,13 +69,24 @@ final class CacheSettings {
     /// 0 = original (sem transcodificação)
     static let bitrateOptions = [0, 320, 256, 192, 128]
 
+    static let offlineModeKey = "offline_mode"
+
     var recentLimitMB: Int { didSet { save(recentLimitMB, "recent_cache_mb") } }
     var wifiBitrate: Int { didSet { save(wifiBitrate, "wifi_bitrate") } }
     var cellularBitrate: Int { didSet { save(cellularBitrate, "cellular_bitrate") } }
     var cacheOnlyWifi: Bool { didSet { save(cacheOnlyWifi, "cache_only_wifi") } }
     var resumePlayback: Bool { didSet { save(resumePlayback, "resume_playback") } }
+    var offlineMode: Bool { didSet { save(offlineMode, Self.offlineModeKey) } }
     var volumeCompensation: VolumeCompensationLevel { didSet { save(volumeCompensation.rawValue, "volume_compensation") } }
     var appearance: AppAppearance { didSet { save(appearance.rawValue, "app_appearance") } }
+
+    /// Verdadeiro quando o usuário ligou o Modo Offline manualmente ou quando o aparelho está sem rede.
+    var isOfflineActive: Bool { offlineMode || !NetworkMonitor.shared.isOnline }
+
+    /// Leitura segura fora da thread principal (ex.: atores de cache/rede).
+    nonisolated static var isManualOfflineEnabled: Bool {
+        UserDefaults.standard.bool(forKey: offlineModeKey)
+    }
 
     init() {
         let d = UserDefaults.standard
@@ -84,6 +95,7 @@ final class CacheSettings {
         cellularBitrate = d.object(forKey: "cellular_bitrate") as? Int ?? 0
         cacheOnlyWifi = d.object(forKey: "cache_only_wifi") as? Bool ?? true
         resumePlayback = d.object(forKey: "resume_playback") as? Bool ?? true
+        offlineMode = d.object(forKey: Self.offlineModeKey) as? Bool ?? false
         volumeCompensation = VolumeCompensationLevel(rawValue: d.string(forKey: "volume_compensation") ?? "") ?? .off
         appearance = AppAppearance(rawValue: d.string(forKey: "app_appearance") ?? "") ?? .oled
     }

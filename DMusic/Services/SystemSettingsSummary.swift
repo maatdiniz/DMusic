@@ -1,16 +1,21 @@
 import Foundation
 
-/// Resumo do armazenamento mostrado no painel do DMusic no app Ajustes do iOS (Ajustes → Apps → DMusic, definido em
-/// `Settings.bundle`). O iOS só lê valores do UserDefaults ali (não dá para listar faixa por faixa), então o app grava
-/// contagens e tamanhos. Atualizado ao abrir e ao ir para o segundo plano (quando o usuário pode abrir os Ajustes).
+/// Resumo do armazenamento mostrado no painel do DMusic no app Ajustes do iOS (`Settings.bundle`).
+/// Também reconcilia os arquivos em `Documents/Músicas Baixadas` e `Documents/Cache de Músicas` caso o usuário
+/// tenha apagado faixas pela gestão de armazenamento do iPhone (`Ajustes → Geral → Armazenamento do iPhone → DMusic`)
+/// ou pelo app Arquivos.
 @MainActor
 enum SystemSettingsSummary {
-    static func refresh(downloads: DownloadManager, recents: RecentSongsCache) {
+    static func refresh(downloads: DownloadManager, recents: RecentSongsCache, offlineMode: Bool = CacheSettings.isManualOfflineEnabled) {
+        downloads.reconcileWithDisk()
+        recents.reconcileWithDisk()
+
         let defaults = UserDefaults.standard
         let downloadURLs = downloads.entries.compactMap { downloads.localURL(for: $0.song.id) }
         let last = downloads.entries.last.map { e in
             [e.song.title, e.song.displayArtist ?? e.song.artist].compactMap { $0 }.joined(separator: " — ")
         }
+        defaults.set(offlineMode ? "Ativado" : "Desativado", forKey: "system_settings_offline_mode")
         defaults.set("\(downloads.entries.count)", forKey: "system_settings_downloads_count")
         defaults.set(last ?? "—", forKey: "system_settings_downloads_last")
         defaults.set("\(recents.entries.count)", forKey: "system_settings_recents_count")

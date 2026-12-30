@@ -5,10 +5,18 @@ struct PlaylistDetailView: View {
     @Environment(AuthViewModel.self) private var auth
     @Environment(AudioPlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
+    @Environment(RecentSongsCache.self) private var recents
+    @Environment(CacheSettings.self) private var settings
     @Environment(TrackAnalysisStore.self) private var analysisStore
     @Environment(\.appTheme) private var theme
     @State private var songs: [Song] = []
     @State private var loading = true
+    private var isOffline: Bool { settings.isOfflineActive }
+    private var playableSongs: [Song] {
+        isOffline
+            ? songs.filter { OfflineLibrary.isLocallyAvailable($0.id, downloads: downloads, recents: recents) }
+            : songs
+    }
     private var allDownloaded: Bool { !songs.isEmpty && songs.allSatisfy { downloads.isDownloaded($0.id) } }
 
     var body: some View {
@@ -17,14 +25,14 @@ struct PlaylistDetailView: View {
                 CoverArtView(coverArt: playlist.coverArt, size: 600, cornerRadius: 12)
                     .frame(maxWidth: 260).shadow(color: .black.opacity(0.5), radius: 20, y: 10)
                 HStack(spacing: 8) {
-                    Button { player.playAll(songs, source: .playlist(playlist)) } label: {
+                    Button { player.playAll(playableSongs, source: .playlist(playlist)) } label: {
                         Label("Tocar", systemImage: "play.fill").font(.footnote.weight(.semibold))
                             .frame(maxWidth: .infinity).frame(height: 44)
                             .background(Color.accentColor, in: Capsule()).foregroundStyle(.white)
                     }
                     Button {
                         player.automixEnabled = false
-                        player.playAll(songs, shuffled: true, source: .playlist(playlist))
+                        player.playAll(playableSongs, shuffled: true, source: .playlist(playlist))
                     } label: {
                         Label("Aleatório", systemImage: "shuffle").font(.footnote.weight(.semibold))
                             .frame(maxWidth: .infinity).frame(height: 44)
@@ -32,9 +40,11 @@ struct PlaylistDetailView: View {
                     }
                     Button {
                         Task {
-                            await analysisStore.syncFromServerIfStale(mixClient: player.mixClient)
+                            if !isOffline {
+                                await analysisStore.syncFromServerIfStale(mixClient: player.mixClient)
+                            }
                             player.automixEnabled = true
-                            player.playAll(songs, shuffled: true, source: .playlist(playlist))
+                            player.playAll(playableSongs, shuffled: true, source: .playlist(playlist))
                         }
                     } label: {
                         Label("DJ", systemImage: "waveform.path.ecg").font(.footnote.weight(.semibold))
@@ -42,7 +52,7 @@ struct PlaylistDetailView: View {
                             .themedCapsuleControl(theme, highlighted: true)
                     }
                 }
-                .buttonStyle(.plain).disabled(songs.isEmpty).padding(.horizontal)
+                .buttonStyle(.plain).disabled(playableSongs.isEmpty).padding(.horizontal)
                 Button {
                     if allDownloaded { downloads.remove(songs) } else { Task { await downloads.download(songs) } }
                 } label: {
@@ -51,7 +61,7 @@ struct PlaylistDetailView: View {
                         .frame(maxWidth: .infinity).frame(height: 44)
                         .themedCapsuleControl(theme)
                 }
-                .buttonStyle(.plain).disabled(songs.isEmpty).padding(.horizontal)
+                .buttonStyle(.plain).disabled(songs.isEmpty || (isOffline && !allDownloaded)).padding(.horizontal)
                 LazyVStack(spacing: 0) {
                     ForEach(Array(songs.enumerated()), id: \.offset) { i, s in
                         SongRow(
@@ -80,8 +90,10 @@ struct PlaylistDetailView: View {
         .playerBottomSpace()
         .onAppear { player.visibleDetailId = "playlist:\(playlist.id)" }
         .onDisappear { if player.visibleDetailId == "playlist:\(playlist.id)" { player.visibleDetailId = nil } }
-        .task {
-            if let c = auth.client { songs = (try? await c.playlist(id: playlist.id).entry) ?? [] }
+        .task(id: "\(playlist.id)-\(isOffline)") {
+            if !isOffline, let c = auth.client {
+                songs = (try? await c.playlist(id: playlist.id).entry) ?? songs
+            }
             loading = false
         }
     }

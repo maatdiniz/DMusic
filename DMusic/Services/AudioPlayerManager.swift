@@ -830,8 +830,8 @@ final class AudioPlayerManager {
         }
         var seen = excluded
         let queuePool = focused(poolSource.filter { seen.insert($0.id).inserted })
-        // Fila pequena (ex.: uma música tocada sozinha fora do Modo DJ): o pool vem da biblioteca inteira
-        let needsLibrary = queuePool.count < GenreLibrary.minimumPool && client != nil
+        // Fila pequena (ex.: uma música tocada sozinha fora do Modo DJ): o pool vem da biblioteca inteira (ou local no Modo Offline)
+        let needsLibrary = queuePool.count < GenreLibrary.minimumPool && (client != nil || isOfflineMode)
         guard !queuePool.isEmpty || needsLibrary else {
             syncMetadataAndRefreshShuffleIfNeeded(source: playbackSource, originalCount: originalQueue.count)
             return
@@ -881,10 +881,23 @@ final class AudioPlayerManager {
 
     func play(songs: [Song], startAt index: Int = 0, source: PlaybackSource? = nil) {
         guard !songs.isEmpty, songs.indices.contains(index) else { return }
+        let chosenCandidate = songs[index]
+        let effectiveSongs: [Song]
+        let effectiveIndex: Int
+        if isOfflineMode {
+            guard isLocallyPlayable(chosenCandidate.id) else { return }
+            effectiveSongs = songs.filter { isLocallyPlayable($0.id) }
+            effectiveIndex = effectiveSongs.firstIndex(where: { $0.id == chosenCandidate.id }) ?? 0
+        } else {
+            effectiveSongs = songs
+            effectiveIndex = index
+        }
+        guard !effectiveSongs.isEmpty, effectiveSongs.indices.contains(effectiveIndex) else { return }
+
         queueBuildTask?.cancel()
         activeGenreFocus = pendingGenreFocus
         pendingGenreFocus = .none
-        let chosen = songs[index]
+        let chosen = effectiveSongs[effectiveIndex]
 
         // Mix DJ: o Smart Shuffle (centenas de faixas, vários candidatos) roda fora da thread principal;
         // a interface continua responsiva e mostra o indicador de carregamento.
@@ -894,42 +907,43 @@ final class AudioPlayerManager {
             let token = beginBusy("Montando a fila do Mix DJ")
             queueBuildTask = Task { [weak self] in
                 let result = await Task.detached(priority: .userInitiated) {
-                    Self.smartOrder(songs: songs, metadata: metadata, anchor: chosen, focus: gf)
+                    Self.smartOrder(songs: effectiveSongs, metadata: metadata, anchor: chosen, focus: gf)
                 }.value
                 guard let self else { return }
                 self.endBusy(token)
                 guard !Task.isCancelled else { return }
                 self.playbackSource = source
-                self.originalQueue = songs
+                self.originalQueue = effectiveSongs
                 self.priorityCount = 0
                 self.queue = result.queue
                 self.publishSmartShuffleLog(result.report, reason: "Play com Smart Shuffle")
                 self.load(index: 0)
-                self.syncMetadataAndRefreshShuffleIfNeeded(source: source, originalCount: songs.count)
+                self.syncMetadataAndRefreshShuffleIfNeeded(source: source, originalCount: effectiveSongs.count)
             }
             return
         }
 
         playbackSource = source
-        originalQueue = songs
+        originalQueue = effectiveSongs
         priorityCount = 0
         if shuffle {
-            var rest = songs
-            rest.remove(at: index)
+            var rest = effectiveSongs
+            rest.remove(at: effectiveIndex)
             // Aleatório sem Automix: espaça artista e álbum repetidos (a faixa escolhida segue em primeiro)
             queue = SmartShuffler.spreadSameArtistAndAlbum([chosen] + rest.shuffled())
             load(index: 0)
         } else {
-            queue = songs
-            load(index: index)
+            queue = effectiveSongs
+            load(index: effectiveIndex)
         }
         if automixEnabled {
-            syncMetadataAndRefreshShuffleIfNeeded(source: source, originalCount: songs.count)
+            syncMetadataAndRefreshShuffleIfNeeded(source: source, originalCount: effectiveSongs.count)
         }
     }
 
     func playAll(_ songs: [Song], shuffled: Bool = false, source: PlaybackSource? = nil) {
-        guard !songs.isEmpty else { return }
+        let effectiveSongs = isOfflineMode ? songs.filter { isLocallyPlayable($0.id) } : songs
+        guard !effectiveSongs.isEmpty else { return }
         queueBuildTask?.cancel()
         activeGenreFocus = pendingGenreFocus
         pendingGenreFocus = .none
@@ -941,29 +955,29 @@ final class AudioPlayerManager {
             let token = beginBusy("Montando a fila do Mix DJ")
             queueBuildTask = Task { [weak self] in
                 let result = await Task.detached(priority: .userInitiated) {
-                    Self.smartOrder(songs: songs, metadata: metadata, anchor: nil, focus: gf)
+                    Self.smartOrder(songs: effectiveSongs, metadata: metadata, anchor: nil, focus: gf)
                 }.value
                 guard let self else { return }
                 self.endBusy(token)
                 guard !Task.isCancelled else { return }
                 self.playbackSource = source
-                self.originalQueue = songs
+                self.originalQueue = effectiveSongs
                 self.priorityCount = 0
                 self.queue = result.queue
                 self.publishSmartShuffleLog(result.report, reason: "Play All com Smart Shuffle")
                 self.load(index: 0)
-                self.syncMetadataAndRefreshShuffleIfNeeded(source: source, originalCount: songs.count)
+                self.syncMetadataAndRefreshShuffleIfNeeded(source: source, originalCount: effectiveSongs.count)
             }
             return
         }
 
         playbackSource = source
-        originalQueue = songs
+        originalQueue = effectiveSongs
         priorityCount = 0
-        queue = shuffled ? SmartShuffler.spreadSameArtistAndAlbum(songs.shuffled()) : songs
+        queue = shuffled ? SmartShuffler.spreadSameArtistAndAlbum(effectiveSongs.shuffled()) : effectiveSongs
         load(index: 0)
         if automixEnabled {
-            syncMetadataAndRefreshShuffleIfNeeded(source: source, originalCount: songs.count)
+            syncMetadataAndRefreshShuffleIfNeeded(source: source, originalCount: effectiveSongs.count)
         }
     }
 
@@ -1145,8 +1159,12 @@ final class AudioPlayerManager {
         play(songs: pool, startAt: idx, source: .djMix(seedTitle: song.title))
     }
 
-    /// Todas as músicas da biblioteca do servidor (páginas de 500, até 20 mil faixas).
+    /// Todas as músicas da biblioteca do servidor (ou todas as músicas em cache/downloads quando em Modo Offline).
     private func fetchLibrarySongs() async -> [Song] {
+        if isOfflineMode || client == nil {
+            guard let downloads, let recents else { return [] }
+            return OfflineLibrary.allSongs(downloads: downloads, recents: recents)
+        }
         guard let client else { return [] }
         var allSongs: [Song] = []
         var knownIds: Set<String> = []
@@ -1162,15 +1180,17 @@ final class AudioPlayerManager {
         return allSongs
     }
 
-    /// Inicia um Mix DJ (Automix + Smart Shuffle) a partir de `song` usando TODAS as músicas da biblioteca do servidor.
+    /// Inicia um Mix DJ (Automix + Smart Shuffle) a partir de `song` usando TODAS as músicas da biblioteca (ou locais no Modo Offline).
     func startFullLibraryDJMix(startingWith song: Song, focus: SmartShuffler.MixFocus = .variety, families: Set<GenreFamily>? = nil) async {
-        guard client != nil else {
+        guard client != nil || isOfflineMode else {
             startDJMix(startingWith: song, in: [song], source: .djMix(seedTitle: song.title), focus: focus, families: families)
             return
         }
-        let token = beginBusy("Buscando a biblioteca completa")
+        let token = beginBusy(isOfflineMode ? "Montando Mix DJ com músicas em cache" : "Buscando a biblioteca completa")
         defer { endBusy(token) }
-        async let syncTask: Void = {
+        let offline = isOfflineMode
+        async let syncTask: Void = { @MainActor [weak self] in
+            guard let self, !offline else { return }
             await self.analysisStore?.syncFromServerIfStale(mixClient: self.mixClient)
         }()
 
@@ -1260,11 +1280,22 @@ final class AudioPlayerManager {
         return localFileURL(for: song.id) != nil
     }
 
+    var isOfflineMode: Bool {
+        settings?.offlineMode == true || !NetworkMonitor.shared.isOnline
+    }
+
+    func isLocallyPlayable(_ songId: String) -> Bool {
+        localFileURL(for: songId) != nil
+    }
+
     func localFileURL(for songId: String) -> URL? {
         downloads?.localURL(for: songId) ?? recents?.localURL(for: songId)
     }
 
     func resolvedPlayableURL(for song: Song) -> URL? {
+        if isOfflineMode {
+            return localFileURL(for: song.id)
+        }
         let kbps = NetworkMonitor.shared.isExpensive ? settings?.cellularBitrate : settings?.wifiBitrate
         return localFileURL(for: song.id)
             ?? client?.streamURL(for: song.id, maxBitRate: (kbps ?? 0) > 0 ? kbps : nil)
@@ -1297,9 +1328,20 @@ final class AudioPlayerManager {
 
         consumePriority(movingTo: index)
         guard queue.indices.contains(index) else { return }
-        let song = queue[index]
+        let resolvedIndex: Int
+        if isOfflineMode && !isLocallyPlayable(queue[index].id) {
+            if let fallback = firstPlayableIndex(from: index) {
+                resolvedIndex = fallback
+            } else {
+                isPlaying = false
+                return
+            }
+        } else {
+            resolvedIndex = index
+        }
+        let song = queue[resolvedIndex]
 
-        currentIndex = index
+        currentIndex = resolvedIndex
         currentTime = 0
         duration = Double(song.duration ?? 0)
         preloadedIndex = nil
@@ -1318,8 +1360,11 @@ final class AudioPlayerManager {
             isPlaying = autoplay
         } else {
             usingEngineMode = false
-            guard let item = makeGaplessItem(for: index) else { return }
-            itemIndex = [ObjectIdentifier(item): index]
+            guard let item = makeGaplessItem(for: resolvedIndex) else {
+                isPlaying = false
+                return
+            }
+            itemIndex = [ObjectIdentifier(item): resolvedIndex]
             activeItem = item
             applyGaplessVolumeForCurrentSong()
             gaplessPlayer.insert(item, after: nil)
@@ -1337,7 +1382,7 @@ final class AudioPlayerManager {
         if resetListeningStats {
             listened = 0; lastTick = 0; songStart = Date(); didScrobble = false
             saveState()
-            if isPlaying { scrobbler?.nowPlaying(song, albumFallbackArtist: albumFallbackArtist(for: song)) }
+            if isPlaying && !isOfflineMode { scrobbler?.nowPlaying(song, albumFallbackArtist: albumFallbackArtist(for: song)) }
         }
 
         if let local = localFileURL(for: song.id) {
@@ -1357,7 +1402,7 @@ final class AudioPlayerManager {
             // 1. Se o Automix está ativo mas esta música começou via stream HTTP (não estava local ainda),
             //    baixa ela primeiro para migrar perfeitamente para o AVAudioEngine antes da virada!
             if shouldUseAutomix && !usingEngineMode {
-                if downloads?.isDownloaded(song.id) != true {
+                if !isOfflineMode && downloads?.isDownloaded(song.id) != true {
                     await recents?.cache(song, protecting: protected, forceForAutomix: true)
                 }
                 guard !Task.isCancelled, currentSong?.id == song.id else { return }
@@ -1376,7 +1421,7 @@ final class AudioPlayerManager {
                         automixEngine.startPlaying(file: fileA, songId: song.id, startAtSec: posSec, autoplay: wasPlaying)
                     }
                 }
-            } else if downloads?.isDownloaded(song.id) != true {
+            } else if !isOfflineMode && downloads?.isDownloaded(song.id) != true {
                 await recents?.cache(song, protecting: protected, forceForAutomix: false)
                 if let localA = localFileURL(for: song.id) {
                     analysisStore?.analyzeIfNeeded(songId: song.id, localURL: localA)
@@ -1390,14 +1435,16 @@ final class AudioPlayerManager {
                 await prepareIncomingAutomix(from: song, to: nextSong, protecting: protected)
             }
 
-            // 3. Pré-cache das próximas faixas da janela
-            for cand in lookaheadSongs.dropFirst() {
-                guard !Task.isCancelled else { break }
-                if downloads?.isDownloaded(cand.id) != true {
-                    await recents?.cache(cand, protecting: protected, forceForAutomix: shouldUseAutomix)
-                }
-                if let localC = localFileURL(for: cand.id) {
-                    analysisStore?.analyzeIfNeeded(songId: cand.id, localURL: localC)
+            // 3. Pré-cache das próximas faixas da janela (somente quando online)
+            if !isOfflineMode {
+                for cand in lookaheadSongs.dropFirst() {
+                    guard !Task.isCancelled else { break }
+                    if downloads?.isDownloaded(cand.id) != true {
+                        await recents?.cache(cand, protecting: protected, forceForAutomix: shouldUseAutomix)
+                    }
+                    if let localC = localFileURL(for: cand.id) {
+                        analysisStore?.analyzeIfNeeded(songId: cand.id, localURL: localC)
+                    }
                 }
             }
         }
@@ -1756,9 +1803,9 @@ final class AudioPlayerManager {
         }()
         let durA = duration > 0 ? duration : Double(songA.duration ?? 180)
 
-        // Busca TransitionPlan calculado pelo servidor allin1 (ou monta localmente se servidor estiver offline/ocupado)
+        // Busca TransitionPlan calculado pelo servidor allin1 (ou monta localmente se servidor estiver offline/ocupado ou em Modo Offline)
         let rawPlan: TransitionPlan
-        if let mixClient, let serverPlan = try? await mixClient.fetchTransition(from: songA.id, to: songB.id, barsOverride: barsOverride) {
+        if !isOfflineMode, let mixClient, let serverPlan = try? await mixClient.fetchTransition(from: songA.id, to: songB.id, barsOverride: barsOverride) {
             rawPlan = serverPlan
         } else {
             if let localA = localFileURL(for: songA.id) {
@@ -1858,11 +1905,33 @@ final class AudioPlayerManager {
     }
 
     /// Índice da próxima faixa em reprodução contínua (nil = fim da fila).
+    /// No Modo Offline, pula faixas sem arquivo local em cache/download.
     private func nextAutoIndex() -> Int? {
         guard !queue.isEmpty else { return nil }
-        if repeatMode == .one { return currentIndex }
-        if currentIndex + 1 < queue.count { return currentIndex + 1 }
-        return repeatMode == .all ? 0 : nil
+        if !isOfflineMode {
+            if repeatMode == .one { return currentIndex }
+            if currentIndex + 1 < queue.count { return currentIndex + 1 }
+            return repeatMode == .all ? 0 : nil
+        }
+        if repeatMode == .one {
+            return isLocallyPlayable(queue[currentIndex].id) ? currentIndex : nil
+        }
+        for i in (currentIndex + 1)..<queue.count where isLocallyPlayable(queue[i].id) {
+            return i
+        }
+        if repeatMode == .all {
+            for i in 0...currentIndex where isLocallyPlayable(queue[i].id) {
+                return i
+            }
+        }
+        return nil
+    }
+
+    private func firstPlayableIndex(from start: Int) -> Int? {
+        guard !queue.isEmpty else { return nil }
+        for i in start..<queue.count where isLocallyPlayable(queue[i].id) { return i }
+        for i in 0..<start where isLocallyPlayable(queue[i].id) { return i }
+        return nil
     }
 
     /// Mantém 1 faixa pré-carregada no `gaplessPlayer` quando no modo Gapless puro.
@@ -1928,11 +1997,24 @@ final class AudioPlayerManager {
 
     func next() {
         guard !queue.isEmpty else { return }
+        if isOfflineMode {
+            let start = currentIndex + 1 < queue.count ? currentIndex + 1 : 0
+            if let idx = firstPlayableIndex(from: start) { load(index: idx) }
+            return
+        }
         load(index: currentIndex + 1 < queue.count ? currentIndex + 1 : 0)
     }
 
     func previous() {
         if currentTime > 3 { seek(to: 0); return }
+        if isOfflineMode {
+            for i in stride(from: currentIndex - 1, through: 0, by: -1) where isLocallyPlayable(queue[i].id) {
+                load(index: i)
+                return
+            }
+            seek(to: 0)
+            return
+        }
         if currentIndex > 0 { load(index: currentIndex - 1) } else { seek(to: 0) }
     }
 

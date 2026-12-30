@@ -35,7 +35,13 @@ struct DMusicApp: App {
                 .tint(Color(red: 0.04, green: 0.52, blue: 1.0))
                 // Resumo de armazenamento do painel do DMusic no app Ajustes do iOS
                 .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase != .inactive { SystemSettingsSummary.refresh(downloads: downloads, recents: recents) }
+                    if phase != .inactive {
+                        SystemSettingsSummary.refresh(
+                            downloads: downloads,
+                            recents: recents,
+                            offlineMode: cacheSettings.offlineMode
+                        )
+                    }
                 }
         }
     }

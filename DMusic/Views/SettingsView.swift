@@ -376,6 +376,26 @@ struct SettingsView: View {
                 ScrollView {
                     VStack(spacing: 18) {
                         DarkCardSection(
+                            "Modo Offline",
+                            footer: "Usa apenas músicas baixadas e em cache no aparelho, sem consumo de dados nem chamadas de streaming. Os scrobbles ficam na fila até voltar ao modo online."
+                        ) {
+                            DarkToggleRow(title: "Modo Offline", isOn: $settings.offlineMode)
+                            DarkCardDivider()
+                            DarkLabeledRow(
+                                title: "Disponíveis offline",
+                                value: "\(OfflineLibrary.allSongs(downloads: downloads, recents: recents).count) músicas"
+                            )
+                            DarkCardDivider()
+                            DarkNavRow(
+                                title: "Gerenciar arquivos locais",
+                                icon: "folder.fill",
+                                value: formatBytes(downloads.totalBytes + recents.usedBytes)
+                            ) {
+                                LocalFilesView()
+                            }
+                        }
+
+                        DarkCardSection(
                             "Aparência",
                             footer: settings.appearance.footerNote
                         ) {
@@ -600,8 +620,21 @@ struct SettingsView: View {
                             }
                         }
 
-                        DarkCardSection("Downloads") {
+                        DarkCardSection(
+                            "Downloads",
+                            footer: "Arquivos salvos em Documentos (`Músicas Baixadas` e `Cache de Músicas`), visíveis em Ajustes → Geral → Armazenamento do iPhone → DMusic e no app Arquivos."
+                        ) {
                             DarkLabeledRow(title: "Faixas baixadas", value: "\(downloads.songs.count)")
+                            DarkCardDivider()
+                            DarkLabeledRow(title: "Tamanho dos downloads", value: formatBytes(downloads.totalBytes))
+                            DarkCardDivider()
+                            DarkNavRow(
+                                title: "Arquivos locais no aparelho",
+                                icon: "folder.fill",
+                                value: formatBytes(downloads.totalBytes + recents.usedBytes)
+                            ) {
+                                LocalFilesView()
+                            }
                         }
 
                         DarkCardSection("Conta") {
@@ -622,8 +655,21 @@ struct SettingsView: View {
             }
             .background(theme.sheetBackground.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .task { await refresh() }
-            .onChange(of: settings.recentLimitMB) { _, _ in recents.trim(protecting: playingIds) }
+            .task {
+                downloads.reconcileWithDisk()
+                recents.reconcileWithDisk()
+                await refresh()
+            }
+            .onChange(of: settings.recentLimitMB) { _, _ in
+                recents.trim(protecting: playingIds)
+                SystemSettingsSummary.refresh(downloads: downloads, recents: recents, offlineMode: settings.offlineMode)
+            }
+            .onChange(of: settings.offlineMode) { _, offline in
+                SystemSettingsSummary.refresh(downloads: downloads, recents: recents, offlineMode: offline)
+                if !offline {
+                    Task { await scrobbler.flush() }
+                }
+            }
         }
         .environment(\.appTheme, theme)
         .themedSheetBackground(theme, alwaysCustom: true)
@@ -652,7 +698,10 @@ struct SettingsView: View {
     }
 
     private var playingIds: Set<String> { player.currentSong.map { [$0.id] } ?? [] }
-    private func refresh() async { coverUsage = await ImageCache.shared.usage() }
+    private func refresh() async {
+        coverUsage = await ImageCache.shared.usage()
+        SystemSettingsSummary.refresh(downloads: downloads, recents: recents, offlineMode: settings.offlineMode)
+    }
 }
 
 /// Tela de Logs do Automix & Explicação da Ordem do Aleatório Inteligente (`SmartShuffler`)

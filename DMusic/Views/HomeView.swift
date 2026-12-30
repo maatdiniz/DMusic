@@ -4,10 +4,17 @@ struct HomeView: View {
     @Environment(AuthViewModel.self) private var auth
     @Environment(HomeViewModel.self) private var vm
     @Environment(AudioPlayerManager.self) private var player
+    @Environment(CacheSettings.self) private var settings
+    @Environment(DownloadManager.self) private var downloads
+    @Environment(RecentSongsCache.self) private var recents
     @Environment(\.appTheme) private var theme
     @State private var showSettings = false
     @State private var startingGenre = false
     @State private var genreNotice: String?
+
+    private var shouldShowOfflineHome: Bool {
+        settings.offlineMode || (!NetworkMonitor.shared.isOnline && (vm.newest.isEmpty || vm.errorMessage != nil))
+    }
 
     var body: some View {
         @Bindable var player = player
@@ -19,30 +26,57 @@ struct HomeView: View {
                             .font(.largeTitle.bold())
                             .foregroundStyle(.white)
                         Spacer()
-                        Button { showSettings = true } label: {
-                            Image(systemName: "gearshape.fill")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(Color.white.opacity(0.85))
-                                .frame(width: 34, height: 34)
-                                .themedCircleControl(theme)
+                        HStack(spacing: 8) {
+                            Button {
+                                withAnimation(.easeInOut(duration: 0.2)) {
+                                    settings.offlineMode.toggle()
+                                }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: settings.isOfflineActive ? "wifi.slash" : "wifi")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    if settings.offlineMode {
+                                        Text("Offline")
+                                            .font(.caption.weight(.bold))
+                                    }
+                                }
+                                .foregroundStyle(settings.isOfflineActive ? Color.orange : Color.white.opacity(0.85))
+                                .padding(.horizontal, settings.offlineMode ? 11 : 10)
+                                .frame(height: 34)
+                                .themedCapsuleControl(theme, highlighted: settings.offlineMode)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(settings.offlineMode ? "Desativar modo offline" : "Ativar modo offline")
+
+                            Button { showSettings = true } label: {
+                                Image(systemName: "gearshape.fill")
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(Color.white.opacity(0.85))
+                                    .frame(width: 34, height: 34)
+                                    .themedCircleControl(theme)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 4)
 
-                    if let e = vm.errorMessage {
-                        Text(e).foregroundStyle(.red).padding(.horizontal, 16)
+                    if shouldShowOfflineHome {
+                        offlineHomeContent
+                    } else {
+                        if let e = vm.errorMessage {
+                            Text(e).foregroundStyle(.red).padding(.horizontal, 16)
+                        }
+                        genreEntry
+                        carousel("Adicionados recentemente", vm.newest)
+                        carousel("Tocados recentemente", vm.recent)
+                        carousel("Descubra", vm.random)
                     }
-                    genreEntry
-                    carousel("Adicionados recentemente", vm.newest)
-                    carousel("Tocados recentemente", vm.recent)
-                    carousel("Descubra", vm.random)
                 }
                 .padding(.vertical, 12)
             }
             .background(theme.background.ignoresSafeArea())
-            .overlay { if vm.isLoading && vm.newest.isEmpty { ProgressView() } }
+            .overlay { if vm.isLoading && vm.newest.isEmpty && !shouldShowOfflineHome { ProgressView() } }
             .toolbar(.hidden, for: .navigationBar)
             .playerBottomSpace()
             .sheet(isPresented: $showSettings) { SettingsView() }
@@ -52,10 +86,140 @@ struct HomeView: View {
             .navigationDestination(for: Album.self) { AlbumDetailView(albumId: $0.id, fallback: $0) }
             .navigationDestination(for: Artist.self) { ArtistDetailView(artistId: $0.id, name: $0.name) }
             .navigationDestination(for: Playlist.self) { PlaylistDetailView(playlist: $0) }
-            .refreshable { if let c = auth.client { await vm.load(client: c) } }
-            .task { if let c = auth.client { await vm.load(client: c) } }
+            .refreshable {
+                guard !settings.offlineMode, let c = auth.client else { return }
+                await vm.load(client: c)
+            }
+            .task {
+                guard !settings.offlineMode, let c = auth.client else { return }
+                await vm.load(client: c)
+            }
+            .onChange(of: settings.offlineMode) { _, offline in
+                if !offline, vm.newest.isEmpty, let c = auth.client {
+                    Task { await vm.load(client: c) }
+                }
+            }
         }
         .miniPlayerInset()
+    }
+
+    @ViewBuilder
+    private var offlineHomeContent: some View {
+        let offlineSongs = OfflineLibrary.allSongs(downloads: downloads, recents: recents)
+        let offlineAlbums = OfflineLibrary.albums(from: offlineSongs)
+        let offlineSource = PlaybackSource.library(sectionRaw: LibrarySection.downloads.rawValue, title: "Modo Offline")
+
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Image(systemName: "wifi.slash")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(settings.offlineMode ? "Modo Offline ativo" : "Sem conexão com a internet")
+                        .font(.subheadline.weight(.bold))
+                        .foregroundStyle(.white)
+                    Text("\(offlineSongs.count) músicas disponíveis • \(formatBytes(downloads.totalBytes + recents.usedBytes))")
+                        .font(.caption)
+                        .foregroundStyle(theme.secondaryText)
+                }
+                Spacer()
+                if settings.offlineMode {
+                    Button("Online") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            settings.offlineMode = false
+                        }
+                    }
+                    .font(.caption.weight(.bold))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .themedCapsuleControl(theme, highlighted: true)
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(14)
+            .background(theme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(theme.cardStroke, lineWidth: theme.cardStrokeWidth)
+            )
+        }
+        .padding(.horizontal, 16)
+
+        if offlineSongs.isEmpty {
+            ContentUnavailableView(
+                "Nenhuma música no aparelho",
+                systemImage: "arrow.down.circle",
+                description: Text("Baixe músicas ou reproduza faixas no modo online para armazená-las no cache local.")
+            )
+            .padding(.top, 24)
+        } else {
+            HStack(spacing: 10) {
+                Button {
+                    player.playAll(offlineSongs, source: offlineSource)
+                } label: {
+                    Label("Tocar", systemImage: "play.fill")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity).frame(height: 42)
+                        .background(Color.accentColor, in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                Button {
+                    player.automixEnabled = false
+                    player.playAll(offlineSongs, shuffled: true, source: offlineSource)
+                } label: {
+                    Label("Aleatório", systemImage: "shuffle")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity).frame(height: 42)
+                        .themedCapsuleControl(theme)
+                }
+                Button {
+                    player.automixEnabled = true
+                    player.playAll(offlineSongs, shuffled: true, source: offlineSource)
+                } label: {
+                    Label("DJ", systemImage: "waveform.path.ecg")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: .infinity).frame(height: 42)
+                        .themedCapsuleControl(theme, highlighted: true)
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+
+            carousel("Álbuns disponíveis offline", offlineAlbums)
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Músicas em cache e baixadas")
+                        .font(.title3.bold())
+                    Spacer()
+                    NavigationLink {
+                        LocalFilesView()
+                    } label: {
+                        Text("Arquivos")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 16)
+
+                LazyVStack(spacing: 0) {
+                    ForEach(Array(offlineSongs.enumerated()), id: \.element.id) { index, song in
+                        SongRow(
+                            song: song,
+                            leading: .cover,
+                            djContextSongs: offlineSongs,
+                            djContextSource: offlineSource,
+                            onPlay: {
+                                player.play(songs: offlineSongs, startAt: index, source: offlineSource)
+                            }
+                        )
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 6)
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder

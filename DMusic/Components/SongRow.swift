@@ -100,9 +100,19 @@ struct SongRow: View {
     enum Leading { case number, cover }
     @Environment(AudioPlayerManager.self) private var player
     @Environment(DownloadManager.self) private var downloads
+    @Environment(RecentSongsCache.self) private var recents
+    @Environment(CacheSettings.self) private var settings
     @Environment(FavoritesStore.self) private var favorites
     @Environment(TrackAnalysisStore.self) private var analysisStore
     @State private var isPressed = false
+
+    private var isLocal: Bool {
+        downloads.isDownloaded(song.id) || recents.localURL(for: song.id) != nil
+    }
+
+    private var isUnavailableOffline: Bool {
+        settings.isOfflineActive && !isLocal
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -147,6 +157,8 @@ struct SongRow: View {
                         ProgressView().controlSize(.mini)
                     } else if downloads.isDownloaded(song.id) {
                         Image(systemName: "arrow.down.circle.fill").font(.system(size: 11)).foregroundStyle(Color.accentColor)
+                    } else if recents.localURL(for: song.id) != nil {
+                        Image(systemName: "internaldrive.fill").font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                     Text(formatTime(Double(song.duration ?? 0)))
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -158,10 +170,14 @@ struct SongRow: View {
         // Altura fixa: com ou sem linha de artista, o espaçamento entre faixas é sempre o mesmo
         .frame(height: 44)
         .contentShape(Rectangle())
-        .opacity(isPressed ? 0.55 : 1)
+        .opacity(isUnavailableOffline ? 0.38 : (isPressed ? 0.55 : 1))
         .scaleEffect(isPressed ? 0.985 : 1)
         .animation(.easeOut(duration: 0.14), value: isPressed)
-        .onTapGesture { onPlay?() }
+        .onTapGesture {
+            if !isUnavailableOffline {
+                onPlay?()
+            }
+        }
         .onLongPressGesture(minimumDuration: 0.34, maximumDistance: 14) {
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             presentMenu()
@@ -182,39 +198,53 @@ struct SongRow: View {
         let downloads = self.downloads
         let isFav = favorites.isFavorite(song.id)
         let isDownloaded = downloads.isDownloaded(song.id)
+        let isOffline = settings.isOfflineActive
+        let isLocal = self.isLocal
 
         var mix: [ActionMenuItem] = []
-        if djContextSongs.count > 1 {
-            let context = djContextSongs
-            let source = djContextSource
-            mix.append(ActionMenuItem(title: djLocalLabel, subtitle: "Automix a partir desta faixa", systemImage: "waveform.path.ecg", style: .accent) {
-                player.requestDJMix(startingWith: song, in: context, source: source)
+        if !isOffline || isLocal {
+            if djContextSongs.count > 1 {
+                let context = djContextSongs
+                let source = djContextSource
+                mix.append(ActionMenuItem(title: djLocalLabel, subtitle: "Automix a partir desta faixa", systemImage: "waveform.path.ecg", style: .accent) {
+                    player.requestDJMix(startingWith: song, in: context, source: source)
+                })
+            }
+            mix.append(ActionMenuItem(
+                title: isOffline ? "Mix DJ com músicas offline" : "Mix DJ com toda a biblioteca",
+                subtitle: isOffline ? "Usa apenas faixas salvas no aparelho" : "Busca todas as músicas do servidor",
+                systemImage: "dot.radiowaves.left.and.right",
+                style: .accent
+            ) {
+                player.requestDJMix(startingWith: song, in: nil, source: nil)
             })
         }
-        mix.append(ActionMenuItem(title: "Mix DJ com toda a biblioteca", subtitle: "Busca todas as músicas do servidor", systemImage: "dot.radiowaves.left.and.right", style: .accent) {
-            player.requestDJMix(startingWith: song, in: nil, source: nil)
+
+        var queue: [ActionMenuItem] = []
+        if !isOffline || isLocal {
+            queue.append(ActionMenuItem(title: "Tocar a seguir", systemImage: "text.insert") { player.playNext(song) })
+            queue.append(ActionMenuItem(title: "Adicionar à fila", systemImage: "text.append") { player.addToQueue(song) })
+        }
+        queue.append(ActionMenuItem(title: isFav ? "Remover dos favoritos" : "Favoritar", systemImage: isFav ? "heart.slash" : "heart") { favorites.toggle(song) })
+        if !isOffline {
+            queue.append(ActionMenuItem(title: "Adicionar à playlist", systemImage: "music.note.list") { player.presentPlaylistPicker(for: [song]) })
+        }
+        queue.append(ActionMenuItem(title: "Gêneros", subtitle: genreSubtitle, systemImage: "tag") {
+            player.presentGenrePicker(title: song.title, songs: [song])
         })
 
-        let queue: [ActionMenuItem] = [
-            ActionMenuItem(title: "Tocar a seguir", systemImage: "text.insert") { player.playNext(song) },
-            ActionMenuItem(title: "Adicionar à fila", systemImage: "text.append") { player.addToQueue(song) },
-            ActionMenuItem(title: isFav ? "Remover dos favoritos" : "Favoritar", systemImage: isFav ? "heart.slash" : "heart") { favorites.toggle(song) },
-            ActionMenuItem(title: "Adicionar à playlist", systemImage: "music.note.list") { player.presentPlaylistPicker(for: [song]) },
-            ActionMenuItem(title: "Gêneros", subtitle: genreSubtitle, systemImage: "tag") {
-                player.presentGenrePicker(title: song.title, songs: [song])
-            },
-        ]
-
-        let goTo: [ActionMenuItem] = [
+        var goTo: [ActionMenuItem] = [
             ActionMenuItem(title: "Ir para o artista", systemImage: "music.mic") { player.navigateToSongArtist(song) },
             ActionMenuItem(title: "Ir para o álbum", systemImage: "square.stack") { player.navigateToSongAlbum(song) },
-            isDownloaded
-                ? ActionMenuItem(title: "Remover download", systemImage: "trash", style: .destructive) { downloads.remove(song) }
-                : ActionMenuItem(title: "Baixar", systemImage: "arrow.down.circle") { Task { await downloads.download(song) } },
         ]
+        if isDownloaded {
+            goTo.append(ActionMenuItem(title: "Remover download", systemImage: "trash", style: .destructive) { downloads.remove(song) })
+        } else if !isOffline {
+            goTo.append(ActionMenuItem(title: "Baixar", systemImage: "arrow.down.circle") { Task { await downloads.download(song) } })
+        }
 
-        var sections = [mix, queue, goTo]
-        if let onRemoveFromPlaylist {
+        var sections = [mix, queue, goTo].filter { !$0.isEmpty }
+        if let onRemoveFromPlaylist, !isOffline {
             sections.append([ActionMenuItem(title: "Remover da playlist", systemImage: "minus.circle", style: .destructive, action: onRemoveFromPlaylist)])
         }
 
