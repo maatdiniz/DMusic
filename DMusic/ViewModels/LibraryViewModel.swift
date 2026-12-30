@@ -38,8 +38,12 @@ final class LibraryViewModel {
             case .favorites, .downloads:
                 break
             }
+            NetworkMonitor.shared.reportServerReachable()
         } catch {
             errorMessage = error.localizedDescription
+            if case SubsonicError.network = error {
+                NetworkMonitor.shared.reportServerUnreachable(immediate: true)
+            }
         }
     }
 

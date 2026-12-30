@@ -30,7 +30,6 @@ final class HomeViewModel {
             errorMessage = nil
             defer {
                 isLoading = false
-                hasLoadedOnce = true
                 activeLoadTask = nil
             }
             do {
@@ -38,9 +37,14 @@ final class HomeViewModel {
                 async let r = client.albumList(type: "recent")
                 async let x = client.albumList(type: "random")
                 (newest, recent, random) = try await (n, r, x)
+                hasLoadedOnce = true
                 genres = (try? await client.genres()) ?? genres
+                NetworkMonitor.shared.reportServerReachable()
             } catch {
                 errorMessage = error.localizedDescription
+                if case SubsonicError.network = error {
+                    NetworkMonitor.shared.reportServerUnreachable(immediate: true)
+                }
             }
         }
         activeLoadTask = task

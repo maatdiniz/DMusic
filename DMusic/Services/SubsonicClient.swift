@@ -75,14 +75,36 @@ nonisolated struct SubsonicClient: Sendable {
 
     // MARK: Requests
 
-    private func request(_ endpoint: String, _ params: [String: String] = [:], multi: [URLQueryItem] = []) async throws -> SubsonicResponse.Body {
+    private func request(
+        _ endpoint: String,
+        _ params: [String: String] = [:],
+        multi: [URLQueryItem] = [],
+        timeout: TimeInterval = 15
+    ) async throws -> SubsonicResponse.Body {
         guard let url = makeURL(endpoint, params, multi: multi) else { throw SubsonicError.invalidURL }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 15
+        req.timeoutInterval = timeout
+        if endpoint == "ping" {
+            req.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        }
         let data: Data
         do {
             (data, _) = try await URLSession.shared.data(for: req)
         } catch {
+            if endpoint != "ping" {
+                let urlErr = (error as? URLError)?.code
+                let isCancelled = urlErr == .cancelled || error is CancellationError
+                if !isCancelled {
+                    let hardUnreachable = urlErr == .notConnectedToInternet
+                        || urlErr == .cannotFindHost
+                        || urlErr == .cannotConnectToHost
+                        || urlErr == .dnsLookupFailed
+                        || urlErr == .networkConnectionLost
+                    Task { @MainActor in
+                        NetworkMonitor.shared.reportServerUnreachable(immediate: hardUnreachable)
+                    }
+                }
+            }
             throw SubsonicError.network(error.localizedDescription)
         }
         guard let decoded = try? JSONDecoder().decode(SubsonicResponse.self, from: data) else {
@@ -92,10 +114,17 @@ nonisolated struct SubsonicClient: Sendable {
         if body.status != "ok" {
             throw SubsonicError.server(code: body.error?.code, message: body.error?.message ?? "Erro desconhecido.")
         }
+        if endpoint != "ping" {
+            Task { @MainActor in
+                NetworkMonitor.shared.reportServerReachable()
+            }
+        }
         return body
     }
 
-    func ping() async throws { _ = try await request("ping") }
+    func ping(timeout: TimeInterval = 15) async throws {
+        _ = try await request("ping", timeout: timeout)
+    }
 
     func albumList(type: String, size: Int = 20, offset: Int = 0) async throws -> [Album] {
         try await request("getAlbumList2", ["type": type, "size": String(size), "offset": String(offset)])

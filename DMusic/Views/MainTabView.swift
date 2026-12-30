@@ -59,8 +59,23 @@ struct MainTabView: View {
     private func tabButton(tab: AppTab, title: String, icon: String) -> some View {
         let isSelected = (player.selectedTab == tab)
         return Button {
-            if tab == .search && isSelected {
-                player.searchFocusTrigger += 1
+            if isSelected {
+                switch tab {
+                case .home:
+                    if !player.homePath.isEmpty {
+                        player.homePath = NavigationPath()
+                    }
+                case .library:
+                    if !player.libraryPath.isEmpty {
+                        player.libraryPath = NavigationPath()
+                    }
+                case .search:
+                    if !player.searchPath.isEmpty {
+                        player.searchPath = NavigationPath()
+                    } else {
+                        player.searchFocusTrigger += 1
+                    }
+                }
             } else {
                 player.selectedTab = tab
             }

@@ -126,7 +126,7 @@ final class RecentSongsCache {
     /// Se outro fluxo (ex.: lookahead) já iniciou o download desta faixa, aguarda o mesmo `Task` terminar em vez de retornar cedo sem arquivo local!
     func cache(_ song: Song, protecting: Set<String>, forceForAutomix: Bool = false) async {
         if localURL(for: song.id) != nil { return }
-        if settings?.offlineMode == true || !NetworkMonitor.shared.isOnline { return }
+        if settings?.offlineMode == true || !NetworkMonitor.shared.isConnectedToServer { return }
         if let existing = inFlightTasks[song.id] {
             await existing.value
             return

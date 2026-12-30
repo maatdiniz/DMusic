@@ -14,6 +14,11 @@ struct LibraryView: View {
     private let columns = [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
 
     private var isOffline: Bool { settings.isOfflineActive }
+    private var offlineStatusText: String {
+        if settings.offlineMode { return "Modo Offline • \(offlineSongs.count) músicas locais" }
+        if !NetworkMonitor.shared.isOnline { return "Sem internet • \(offlineSongs.count) músicas locais" }
+        return "Servidor inacessível • \(offlineSongs.count) músicas locais"
+    }
     private var offlineSongs: [Song] { OfflineLibrary.allSongs(downloads: downloads, recents: recents) }
     private var displayedAlbums: [Album] { isOffline ? OfflineLibrary.albums(from: offlineSongs) : vm.albums }
     private var displayedArtists: [Artist] { isOffline ? OfflineLibrary.artists(from: offlineSongs) : vm.artists }
@@ -36,10 +41,27 @@ struct LibraryView: View {
                             Image(systemName: "wifi.slash")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.orange)
-                            Text("Modo Offline • \(offlineSongs.count) músicas locais")
+                            Text(offlineStatusText)
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(theme.secondaryText)
                             Spacer()
+                            if !settings.offlineMode {
+                                Button {
+                                    Task {
+                                        await NetworkMonitor.shared.checkReachability(client: auth.client, timeout: 3.0)
+                                    }
+                                } label: {
+                                    if NetworkMonitor.shared.isCheckingServer {
+                                        ProgressView().controlSize(.mini)
+                                    } else {
+                                        Text("Reconectar")
+                                            .font(.caption2.weight(.bold))
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(NetworkMonitor.shared.isCheckingServer)
+                            }
                         }
                         .padding(.horizontal, 16)
                     } else if let e = vm.errorMessage {
@@ -59,8 +81,17 @@ struct LibraryView: View {
             .onChange(of: player.requestedLibrarySection) { _, sec in
                 if let sec { vm.section = sec; player.requestedLibrarySection = nil }
             }
+            .refreshable {
+                guard !settings.offlineMode, let c = auth.client else { return }
+                let reachable = await NetworkMonitor.shared.checkReachability(client: c, timeout: 3.0)
+                guard reachable else { return }
+                if vm.section == .favorites { await favorites.load() }
+                await vm.load(client: c)
+            }
             .task(id: vm.section) {
-                guard !isOffline, let c = auth.client else { return }
+                guard !settings.offlineMode, let c = auth.client else { return }
+                let reachable = await NetworkMonitor.shared.ensureInitialCheck(client: c)
+                guard reachable else { return }
                 if vm.section == .favorites { await favorites.load() }
                 await vm.load(client: c)
             }

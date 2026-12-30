@@ -76,4 +76,33 @@ struct DMusicTests {
         #expect(CacheSettings.isManualOfflineEnabled == true)
         #expect(UserDefaults.standard.bool(forKey: key) == true)
     }
+
+    @MainActor
+    @Test func networkMonitorControlsAutoOfflineOnServerReachability() {
+        let key = CacheSettings.offlineModeKey
+        let previous = UserDefaults.standard.object(forKey: key)
+        defer {
+            if let previous {
+                UserDefaults.standard.set(previous, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            NetworkMonitor.shared.reportServerReachable()
+        }
+
+        UserDefaults.standard.set(false, forKey: key)
+        let settings = CacheSettings()
+
+        NetworkMonitor.shared.reportServerReachable()
+        #expect(NetworkMonitor.shared.isServerReachable == true)
+        #expect(settings.isOfflineActive == !NetworkMonitor.shared.isOnline)
+
+        NetworkMonitor.shared.reportServerUnreachable(immediate: true)
+        #expect(NetworkMonitor.shared.isServerReachable == false)
+        #expect(NetworkMonitor.shared.isConnectedToServer == false)
+        #expect(settings.isOfflineActive == true)
+
+        NetworkMonitor.shared.reportServerReachable()
+        #expect(NetworkMonitor.shared.isServerReachable == true)
+    }
 }

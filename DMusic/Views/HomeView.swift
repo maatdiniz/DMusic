@@ -13,7 +13,13 @@ struct HomeView: View {
     @State private var genreNotice: String?
 
     private var shouldShowOfflineHome: Bool {
-        settings.offlineMode || (!NetworkMonitor.shared.isOnline && (vm.newest.isEmpty || vm.errorMessage != nil))
+        settings.isOfflineActive
+    }
+
+    private var offlineBannerTitle: String {
+        if settings.offlineMode { return "Modo Offline ativo" }
+        if !NetworkMonitor.shared.isOnline { return "Sem conexão com a internet" }
+        return "Servidor inacessível (modo offline)"
     }
 
     var body: some View {
@@ -88,14 +94,19 @@ struct HomeView: View {
             .navigationDestination(for: Playlist.self) { PlaylistDetailView(playlist: $0) }
             .refreshable {
                 guard !settings.offlineMode, let c = auth.client else { return }
-                await vm.load(client: c)
+                let reachable = await NetworkMonitor.shared.checkReachability(client: c, timeout: 3.0)
+                if reachable {
+                    await vm.load(client: c)
+                }
             }
             .task {
                 guard !settings.offlineMode, let c = auth.client else { return }
-                await vm.load(client: c)
+                let reachable = await NetworkMonitor.shared.ensureInitialCheck(client: c)
+                guard reachable else { return }
+                await vm.loadIfNeeded(client: c)
             }
-            .onChange(of: settings.offlineMode) { _, offline in
-                if !offline, vm.newest.isEmpty, let c = auth.client {
+            .onChange(of: settings.isOfflineActive) { _, offline in
+                if !offline, let c = auth.client {
                     Task { await vm.load(client: c) }
                 }
             }
@@ -115,7 +126,7 @@ struct HomeView: View {
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(.orange)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(settings.offlineMode ? "Modo Offline ativo" : "Sem conexão com a internet")
+                    Text(offlineBannerTitle)
                         .font(.subheadline.weight(.bold))
                         .foregroundStyle(.white)
                     Text("\(offlineSongs.count) músicas disponíveis • \(formatBytes(downloads.totalBytes + recents.usedBytes))")
@@ -134,6 +145,26 @@ struct HomeView: View {
                     .padding(.vertical, 6)
                     .themedCapsuleControl(theme, highlighted: true)
                     .buttonStyle(.plain)
+                } else {
+                    Button {
+                        Task {
+                            await NetworkMonitor.shared.checkReachability(client: auth.client, timeout: 3.0)
+                        }
+                    } label: {
+                        if NetworkMonitor.shared.isCheckingServer {
+                            ProgressView().controlSize(.mini)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                        } else {
+                            Text("Reconectar")
+                                .font(.caption.weight(.bold))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                        }
+                    }
+                    .themedCapsuleControl(theme)
+                    .buttonStyle(.plain)
+                    .disabled(NetworkMonitor.shared.isCheckingServer)
                 }
             }
             .padding(14)

@@ -50,14 +50,19 @@ final class AppServices {
         downloads.analyzeExistingFiles()
         recents.analyzeExistingFiles()
         favorites.client = auth.client
+        NetworkMonitor.shared.configure(client: auth.client)
         if let c = auth.client {
             let mc = MixServerClient(baseURL: MixServerClient.defaultURL(fromNavidrome: c.serverURL))
             player.mixClient = mc
             player.restoreState()
-            Task {
-                async let favs: Void = favorites.load()
-                async let mixSync: Void = analysisStore.syncFromServer(mixClient: mc)
-                _ = await (favs, mixSync)
+            if !cacheSettings.offlineMode {
+                Task {
+                    let reachable = await NetworkMonitor.shared.ensureInitialCheck(client: c)
+                    guard reachable else { return }
+                    async let favs: Void = favorites.load()
+                    async let mixSync: Void = analysisStore.syncFromServer(mixClient: mc)
+                    _ = await (favs, mixSync)
+                }
             }
         } else {
             player.mixClient = nil

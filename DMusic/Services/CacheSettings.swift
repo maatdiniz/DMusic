@@ -80,8 +80,8 @@ final class CacheSettings {
     var volumeCompensation: VolumeCompensationLevel { didSet { save(volumeCompensation.rawValue, "volume_compensation") } }
     var appearance: AppAppearance { didSet { save(appearance.rawValue, "app_appearance") } }
 
-    /// Verdadeiro quando o usuário ligou o Modo Offline manualmente ou quando o aparelho está sem rede.
-    var isOfflineActive: Bool { offlineMode || !NetworkMonitor.shared.isOnline }
+    /// Verdadeiro quando o usuário ligou o Modo Offline manualmente ou quando o servidor está inacessível (sem rede/VPN).
+    var isOfflineActive: Bool { offlineMode || !NetworkMonitor.shared.isConnectedToServer }
 
     /// Leitura segura fora da thread principal (ex.: atores de cache/rede).
     nonisolated static var isManualOfflineEnabled: Bool {

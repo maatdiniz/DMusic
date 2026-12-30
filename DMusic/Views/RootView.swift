@@ -32,15 +32,22 @@ struct RootView: View {
         .environment(\.appTheme, theme)
         .preferredColorScheme(.dark)
         .onChange(of: scenePhase) { _, phase in
+            NetworkMonitor.shared.setAppActive(phase == .active)
             if phase == .active {
                 downloads.reconcileWithDisk()
                 recents.reconcileWithDisk()
                 SystemSettingsSummary.refresh(downloads: downloads, recents: recents, offlineMode: cacheSettings.offlineMode)
                 if !cacheSettings.offlineMode {
                     Task {
-                        await scrobbler.flush()
-                        await favorites.load()
-                        await analysisStore.syncFromServerIfStale(mixClient: player.mixClient)
+                        if let client = auth.client {
+                            let reachable = await NetworkMonitor.shared.checkReachability(client: client, timeout: 3.0)
+                            if reachable {
+                                await home.loadIfNeeded(client: client)
+                                await scrobbler.flush()
+                                await favorites.load()
+                                await analysisStore.syncFromServerIfStale(mixClient: player.mixClient)
+                            }
+                        }
                     }
                 }
             }
@@ -48,13 +55,20 @@ struct RootView: View {
         }
         .onChange(of: cacheSettings.offlineMode) { _, offline in
             SystemSettingsSummary.refresh(downloads: downloads, recents: recents, offlineMode: offline)
-            if !offline {
+            if offline {
+                NetworkMonitor.shared.stopRecoveryLoop()
+            } else if let client = auth.client {
+                Task { _ = await NetworkMonitor.shared.checkReachability(client: client, timeout: 3.0) }
+            }
+        }
+        .onChange(of: cacheSettings.isOfflineActive) { wasOffline, isOffline in
+            if wasOffline && !isOffline && !cacheSettings.offlineMode {
                 Task {
+                    if let client = auth.client {
+                        await home.load(client: client)
+                    }
                     await scrobbler.flush()
                     await favorites.load()
-                    if let client = auth.client {
-                        await home.loadIfNeeded(client: client)
-                    }
                     await analysisStore.syncFromServerIfStale(mixClient: player.mixClient)
                 }
             }
@@ -69,16 +83,19 @@ struct RootView: View {
                 try? await Task.sleep(for: .milliseconds(550))
             }()
 
-            if let client = auth.client, !cacheSettings.isOfflineActive {
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask {
-                        await home.loadIfNeeded(client: client)
+            if let client = auth.client, !cacheSettings.offlineMode {
+                let reachable = await NetworkMonitor.shared.ensureInitialCheck(client: client)
+                if reachable {
+                    await withTaskGroup(of: Void.self) { group in
+                        group.addTask {
+                            await home.loadIfNeeded(client: client)
+                        }
+                        group.addTask {
+                            try? await Task.sleep(for: .milliseconds(2200))
+                        }
+                        _ = await group.next()
+                        group.cancelAll()
                     }
-                    group.addTask {
-                        try? await Task.sleep(for: .milliseconds(2400))
-                    }
-                    _ = await group.next()
-                    group.cancelAll()
                 }
             }
 
